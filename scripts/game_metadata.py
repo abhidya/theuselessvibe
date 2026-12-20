@@ -6,9 +6,9 @@ It never means that gameplay, networking, input devices or mobile support worked
 from __future__ import annotations
 
 import hashlib
-from html.parser import HTMLParser
 import json
 import re
+from html.parser import HTMLParser
 from urllib.parse import quote
 
 VERSION = 'game-tags-v1'
@@ -49,8 +49,8 @@ CONTROL_PHRASES = {
     'touch': r'\b(?:touch controls|touchscreen controls|swipe to (?:move|play)|tap to (?:move|play))\b',
     'gamepad': r'\b(?:gamepad support|controller support|use (?:your |a )?(?:gamepad|controller))\b',
 }
-NEGATIVE = re.compile(r"\b(?:no|not|without|unsupported|planned|planning|upcoming|future|todo|coming|eventually|roadmap|will|wish|unimplemented|unavailable|disabled|removed|deprecated)\b|n't\b|\b(?:to be|yet to be|not yet)\b", re.I)
-BLOCKED_HEADING = re.compile(r'roadmap|todo|future|planned|credits|acknowledg|references|examples|inspiration|wishlist|changelog|history', re.I)
+NEGATIVE = re.compile(r"\b(?:no|not|without|unsupported|planned|planning|upcoming|future|todo|coming|eventually|roadmap|will|wish|unimplemented|unavailable|disabled|removed|deprecated)\b|n't\b|\b(?:to be|yet to be|not yet)\b", re.IGNORECASE)
+BLOCKED_HEADING = re.compile(r'roadmap|todo|future|planned|credits|acknowledg|references|examples|inspiration|wishlist|changelog|history', re.IGNORECASE)
 SKIP_DIRS = {'node_modules', 'vendor', 'third_party', '.git', 'test', 'tests', '__tests__', 'examples', 'docs', 'coverage'}
 MANIFEST_NAMES = {'package.json', 'project.godot', 'game.json', 'project.json'}
 
@@ -156,9 +156,9 @@ def classify(repo: dict, readme: str = '', *, readme_path: str = '$readme',
             return
         if field != 'playerCount' and value not in result[field]:
             result[field].append(value)
-        record = dict(field=field, value=value, rule=rule, strength=strength,
-                      path=path, revision=rev, url=source_url(repo, path, rev),
-                      excerpt=excerpt[:180])
+        record = {'field': field, 'value': value, 'rule': rule, 'strength': strength,
+                      'path': path, 'revision': rev, 'url': source_url(repo, path, rev),
+                      'excerpt': excerpt[:180]}
         if line is not None:
             record['line'] = line
         key = (field, json.dumps(value, sort_keys=True), rule, path)
@@ -178,7 +178,7 @@ def classify(repo: dict, readme: str = '', *, readme_path: str = '$readme',
                     add(field, value, 'github.exact-topic', '$repository', topic)
 
     for line_no, line in current_lines(readme[:MAX_FILE_BYTES]):
-        genre_line = re.match(r'^(?:[-*]\s*)?genres?\s*[:|]\s*(.+)', line, re.I)
+        genre_line = re.match(r'^(?:[-*]\s*)?genres?\s*[:|]\s*(.+)', line, re.IGNORECASE)
         if genre_line:
             tokens = [t.strip().lower().replace(' ', '-') for t in re.split(r'[,/|;]', genre_line[1])]
             for value, aliases in GENRES.items():
@@ -186,9 +186,9 @@ def classify(repo: dict, readme: str = '', *, readme_path: str = '$readme',
                     add('genres', value, 'readme.genre-field', readme_path, line, line=line_no, rev=readme_revision)
         for field, mapping in (('modes', MODE_PHRASES), ('controls', CONTROL_PHRASES)):
             for value, pattern in mapping.items():
-                if re.search(pattern, line, re.I):
+                if re.search(pattern, line, re.IGNORECASE):
                     add(field, value, f'readme.{field}-declaration', readme_path, line, line=line_no, rev=readme_revision)
-        player_match = re.search(r'\b(?:players?\s*:\s*|supports?\s+)(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:players?\b|$)', line, re.I)
+        player_match = re.search(r'\b(?:players?\s*:\s*|supports?\s+)(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:players?\b|$)', line, re.IGNORECASE)
         if player_match:
             low, high = int(player_match[1]), int(player_match[2] or player_match[1])
             if 1 <= low <= high <= 64:
@@ -203,11 +203,11 @@ def classify(repo: dict, readme: str = '', *, readme_path: str = '$readme',
             try:
                 data = json.loads(content)
                 if not isinstance(data, dict):
-                    raise ValueError()
+                    raise TypeError()
                 # Development-only packages and transitive lockfile entries are not runtime dependencies.
                 dependencies = data.get('dependencies', {})
                 if not isinstance(dependencies, dict):
-                    raise ValueError()
+                    raise TypeError()
             except (ValueError, TypeError):
                 warnings.append(f'invalid-json:{path}')
                 continue
@@ -220,9 +220,9 @@ def classify(repo: dict, readme: str = '', *, readme_path: str = '$readme',
                 if dependency in LIBRARIES:
                     add('libraries', LIBRARIES[dependency], 'manifest.render-library-dependency', path,
                         f'{dependency}: {version}', strength='detected', rev=revision)
-        elif name == 'project.godot' and re.search(r'^config_version\s*=\s*\d+', content, re.M) and '[application]' in content:
+        elif name == 'project.godot' and re.search(r'^config_version\s*=\s*\d+', content, re.MULTILINE) and '[application]' in content:
             add('engines', 'godot', 'manifest.godot-project', path, 'config_version; [application]', strength='detected', rev=revision)
-        elif path.lower() == 'projectsettings/projectversion.txt' and re.search(r'^m_EditorVersion:\s*\d+', content, re.M):
+        elif path.lower() == 'projectsettings/projectversion.txt' and re.search(r'^m_EditorVersion:\s*\d+', content, re.MULTILINE):
             add('engines', 'unity', 'manifest.unity-project', path, content.splitlines()[0], strength='detected', rev=revision)
         elif name in ('game.json', 'project.json'):
             try:
@@ -247,7 +247,7 @@ def classify(repo: dict, readme: str = '', *, readme_path: str = '$readme',
             continue
         for field, mapping in (("modes", MODE_PHRASES), ("controls", CONTROL_PHRASES)):
             for value, pattern in mapping.items():
-                if value in result[field] and re.search(pattern, line, re.I):
+                if value in result[field] and re.search(pattern, line, re.IGNORECASE):
                     result[field].remove(value)
                     evidence = [e for e in evidence if not (e['field'] == field and e['value'] == value)]
                     warnings.append(f'conflicting-declaration:{field}:{value}')
@@ -258,7 +258,7 @@ def classify(repo: dict, readme: str = '', *, readme_path: str = '$readme',
         evidence = [e for e in evidence if not (e['field'] == 'modes' and e['value'] == 'multiplayer-unspecified')]
     if len(counts) > 1:
         warnings.append('conflicting-player-counts')
-    result['playerCount'] = dict(zip(('min', 'max'), next(iter(counts)))) if len(counts) == 1 else None
+    result['playerCount'] = dict(zip(('min', 'max'), next(iter(counts)), strict=True)) if len(counts) == 1 else None
     result['unknownFields'] = [f for f in FIELDS if not result[f]] + ([] if result['playerCount'] else ['playerCount'])
     for field in FIELDS:
         result[field] = sorted(result[field])

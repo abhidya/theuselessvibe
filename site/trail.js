@@ -37,7 +37,7 @@ export function createTrail(storage = null) {
     }
   } catch { /* Browsers can disable storage. In-memory history still works. */ }
   function persist() {
-    try { storage?.setItem(STORAGE_KEY, JSON.stringify({version:1,entries,cursor})); } catch {}
+    try { storage?.setItem(STORAGE_KEY, JSON.stringify({version:1,entries,cursor})); } catch { /* Keep in-memory history if storage is full. */ }
   }
   return {
     get entries() { return entries.slice(); },

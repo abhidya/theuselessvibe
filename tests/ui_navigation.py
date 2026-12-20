@@ -5,10 +5,12 @@ the original full smoke flow and its assertions remain in ui_smoke.py.
 """
 import functools
 import json
-from http.server import ThreadingHTTPServer
 import threading
-from playwright.sync_api import sync_playwright, expect
-from ui_smoke import Handler, ROOT, OUT, fixtures, browser_evidence
+from http.server import ThreadingHTTPServer
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect, sync_playwright
+from ui_smoke import OUT, ROOT, Handler, browser_evidence, fixtures
 
 
 def probe(engine, base, mode):
@@ -18,7 +20,7 @@ def probe(engine, base, mode):
     events = browser_evidence(context, tag)
     fixtures(context)
     page = context.new_page()
-    result = dict(browser=engine.name, scenario=mode, passed=False)
+    result = {'browser': engine.name, 'scenario': mode, 'passed': False}
     try:
         if mode != 'direct-room':
             page.goto(base)
@@ -37,7 +39,7 @@ def probe(engine, base, mode):
         expect(page.locator('#frame-host iframe')).to_be_visible()
         expect(page.frame_locator('#frame-host iframe').get_by_role('heading', name='UI test game')).to_be_visible()
         result['passed'] = True
-    except Exception as error:
+    except (AssertionError, PlaywrightError, OSError) as error:
         result['error'] = str(error)
     finally:
         (OUT / f'{tag}-events.json').write_text(json.dumps(events, indent=2))
@@ -55,8 +57,8 @@ def run():
     results = []
     try:
         with sync_playwright() as playwright:
-            for mode in ['direct-room', 'home', 'active-player', 'loaded-player', 'closed-player']:
-                results.append(probe(playwright.webkit, base, mode))
+            modes = ['direct-room', 'home', 'active-player', 'loaded-player', 'closed-player']
+            results.extend(probe(playwright.webkit, base, mode) for mode in modes)
     finally:
         (OUT / 'navigation-probes.json').write_text(json.dumps(results, indent=2))
         server.shutdown()

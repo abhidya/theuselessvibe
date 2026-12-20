@@ -2,10 +2,11 @@
 """Check that the static catalog is internally consistent before deployment."""
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
-from datetime import datetime
-from export_catalog import popularity_key
+
+from export_catalog import activity_key, featured, popularity_key
 
 
 def check(directory):
@@ -26,9 +27,13 @@ def check(directory):
         sites.extend(values)
     assert len(sites) == manifest["eligibleSites"], "Manifest count mismatch"
     assert len({site["id"] for site in sites}) == len(sites), "Duplicate site IDs"
-    popularity = manifest.get("sort") == "stars-desc"
-    assert manifest.get("sort") in (None, "stars-desc"), "Unsupported catalog ordering"
+    activity = manifest.get("sort") == "commits-desc"
+    popularity = activity or manifest.get("sort") == "stars-desc"
+    assert manifest.get("sort") in (None, "stars-desc", "commits-desc"), "Unsupported catalog ordering"
     order = popularity_key if popularity else lambda site: (site["updatedAt"], site["id"])
+    if activity:
+        order = activity_key
+        assert manifest["defaultIndices"] == [i for i, s in enumerate(sites) if featured(s)]
     assert sites == sorted(sites, key=order, reverse=True), "Catalog ordering mismatch"
     index = read(manifest["indexKey"])
     assert len(index) == len(sites), "Filter index count mismatch"
@@ -41,13 +46,17 @@ def check(directory):
         assert (stars is None and popularity) or (isinstance(stars, int) and not isinstance(stars, bool)
             and stars >= 0 and (popularity or stars < 2)), "Invalid observed star count"
         assert index[position]["id"] == site["id"] and index[position]["index"] == position, "Filter index points to wrong site"
+        if activity:
+            count = site["commits"]
+            assert count is None or (type(count) is int and count >= 0)
+            assert index[position]["commits"] == count
         if popularity:
             assert "stars" in site and "starsCheckedAt" in site, "Missing star observation metadata"
             assert index[position]["stars"] == stars, "Filter index star count mismatch"
             assert index[position]["starsCheckedAt"] == site["starsCheckedAt"], "Filter index star timestamp mismatch"
             timestamp = site["starsCheckedAt"]
             assert timestamp is None or (isinstance(timestamp, str) and
-                datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo is not None), "Invalid star observation timestamp"
+                datetime.fromisoformat(timestamp).tzinfo is not None), "Invalid star observation timestamp"
             assert stars is not None or timestamp is None, "Unknown star count cannot have an observation timestamp"
     print(f"Catalog checked: {len(sites)} sites; collection complete={manifest['complete']}")
 

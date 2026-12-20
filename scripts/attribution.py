@@ -16,17 +16,17 @@ APP_SLUGS = {
     "claude": "claude",
     "claude-code": "claude",
 }
-TRAILER = re.compile(r"^\s*Co-authored-by:\s*(.+?)\s*<([^<>]+)>\s*$", re.I | re.M)
+TRAILER = re.compile(r"^\s*Co-authored-by:\s*(.+?)\s*<([^<>]+)>\s*$", re.IGNORECASE | re.MULTILINE)
 GENERATED = {
     "claude": re.compile(
         r"(?:^|\n)\s*(?:🤖\s*)?Generated\s+with\s+\[Claude Code\]"
         r"\(https://(?:claude\.ai/code|claude\.com/claude-code)/?\)\s*(?:$|\n)",
-        re.I,
+        re.IGNORECASE,
     ),
     "codex": re.compile(
         r"(?:^|\n)\s*(?:🤖\s*)?Generated\s+with\s+\[Codex\]"
         r"\(https://(?:chatgpt\.com/codex|openai\.com/codex)/?\)\s*(?:$|\n)",
-        re.I,
+        re.IGNORECASE,
     ),
 }
 
@@ -42,7 +42,7 @@ def evidence_url(value, kind):
             and not url.username and not url.password and url.port in (None, 443)
         )
         pattern = r"/[^/]+/[^/]+/commit/[a-f0-9]{7,40}" if kind == "commit" else r"/[^/]+/[^/]+/pull/[0-9]+"
-        return value if valid and re.fullmatch(pattern, url.path, re.I) else None
+        return value if valid and re.fullmatch(pattern, url.path, re.IGNORECASE) else None
     except ValueError:
         return None
 
@@ -72,9 +72,9 @@ def detect_attribution(commits, pulls):
         message = (item.get("commit") or {}).get("message") or ""
         for name, email in TRAILER.findall(message):
             name, email = name.strip(), email.strip().lower()
-            if re.match(r"^Claude\b", name, re.I) and email == "noreply@anthropic.com":
+            if re.match(r"^Claude\b", name, re.IGNORECASE) and email == "noreply@anthropic.com":
                 add("claude", "commit-trailer", url, "Claude co-author credit")
-            if re.match(r"^Codex\b", name, re.I) and email == "noreply@openai.com":
+            if re.match(r"^Codex\b", name, re.IGNORECASE) and email == "noreply@openai.com":
                 add("codex", "commit-trailer", url, "Codex co-author credit")
         for agent, pattern in GENERATED.items():
             if pattern.search(message):

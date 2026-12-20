@@ -43,7 +43,7 @@ function isDate(value) {
 
 function safeHttpsUrl(value) {
   assert(isText(value, 4096));
-  assert(value === value.trim() && !/[\u0000-\u0020\u007f\\]/.test(value));
+  assert(value === value.trim() && ![...value].some(c => c.charCodeAt(0) <= 32 || c.charCodeAt(0) === 127 || c === '\\'));
   const authority = /^https:\/\/([^/?#]+)/i.exec(value)?.[1];
   assert(authority && !authority.includes('@') && !authority.includes(':'));
   let url;
@@ -108,7 +108,15 @@ function parseManifest(value) {
   for (const key of ['searchQueries', 'unresolvedPartitions', 'coverageNote', 'reportedMatchesByQuery', 'scanStartedAt', 'scanFinishedAt', 'attributionScope']) {
     if (value[key] !== undefined) stats[key] = value[key];
   }
-  return { stats, generation: value.generation, indexKey: value.indexKey, total, shards };
+  const ranked = value.sort === 'stars-desc' || value.sort === 'commits-desc';
+  if (value.sort === 'commits-desc') {
+    const positions = value.defaultIndices;
+    assert(Array.isArray(positions) && positions.every((n, i) =>
+      isCount(n) && n < total && (!i || positions[i - 1] < n)));
+    stats.defaultCount = positions.length;
+  }
+  if (ranked && value.assetsVersion === 1) stats.assetsVersion = 1;
+  return { stats, generation: value.generation, indexKey: value.indexKey, total, shards, ranked, defaultIndices: value.defaultIndices };
 }
 
 function normalizedStrings(values, maxLength = 200) {
@@ -128,6 +136,8 @@ function parseSite(value) {
   assert(source.pathname.replace(/\/$/, '').toLowerCase() === `/${value.repo}`.toLowerCase());
   // Discovery admits small repositories; already-admitted games can gain stars.
   assert((value.stars == null || isCount(value.stars)) && value.license === 'MIT');
+  assert(value.commits == null || isCount(value.commits));
+  assert(value.commitsCheckedAt == null || isDate(value.commitsCheckedAt));
   assert(value.starsCheckedAt == null || isDate(value.starsCheckedAt));
   assert(isDate(value.updatedAt) && isDate(value.createdAt) && isDate(value.checkedAt));
   const agents = normalizedStrings(value.agents ?? [], 32);
@@ -154,6 +164,8 @@ function parseSite(value) {
     description: value.description,
     url: page.href,
     repoUrl: source.href,
+    commits: value.commits ?? null,
+    commitsCheckedAt: value.commitsCheckedAt ?? null,
     stars: value.stars ?? null,
     starsCheckedAt: value.starsCheckedAt ?? null,
     license: 'MIT',
@@ -168,6 +180,25 @@ function parseSite(value) {
     attributionCheckedAt: value.attributionCheckedAt ?? null,
     attributionScope: value.attributionScope ?? null,
   };
+}
+
+// Embedded data comes from public repositories. Apply the same origin and
+// metadata checks as a downloaded shard before creating any links.
+export function parseHome({stats, sites}) {
+  assert(stats && typeof stats.complete === 'boolean' && isDate(stats.generatedAt));
+  assert(isText(stats.generation, 128) && /^[a-z0-9][a-z0-9._-]*$/i.test(stats.generation));
+  const search = safeHttpsUrl(stats.searchUrl);
+  assert(search.hostname === 'github.com' && search.pathname === '/search');
+  const total = stats.defaultCount ?? stats.eligibleSites;
+  assert(isCount(stats.eligibleSites) && stats.eligibleSites <= UINT32_RANGE);
+  assert(isCount(total) && total <= stats.eligibleSites);
+  assert(Array.isArray(sites) && sites.length === Math.min(12, total));
+  const page = sites.map(parseSite);
+  if (stats.defaultCount !== undefined) {
+    assert(page.every(site => site.commits >= 1000 && [0, 1].includes(site.stars)));
+  }
+  assert(new Set(page.map(site => site.id)).size === page.length);
+  return {stats, sites: page, total, generation: stats.generation, nextOffset: total > page.length ? page.length : null};
 }
 
 function locateShard(shards, index) {
@@ -200,12 +231,16 @@ export function uniformRandomIndex(count, fillRandomValues = (values) => crypto.
   return values[0] % count;
 }
 
-function filterOptions({ agent = 'all', terms = [], query = '', source = 'any' } = {}) {
+function filterOptions({ minCommits = '', starBand = '', agent = 'all', terms = [], query = '', source = 'any' } = {}) {
+  if (!['', '100', '1000', 'unknown'].includes(minCommits) ||
+      !['', 'low', '0', '1', 'higher', 'unknown'].includes(starBand)) {
+    throw new CatalogError('INVALID_FILTER', 'Choose valid commit and star filters.');
+  }
   if (!isText(agent, 32) || !Array.isArray(terms) || !terms.every((term) => isText(term, 200)) || !isText(query, 1000, true) || !['any', 'page', 'readme'].includes(source)) {
     throw new CatalogError('INVALID_FILTER', 'Choose a valid agent, terms, and search query.');
   }
   return {
-    agent: agent.toLowerCase(),
+    minCommits, starBand, agent: agent.toLowerCase(),
     source,
     terms: [...new Set(terms.map((term) => term.trim().toLowerCase()).filter(Boolean))],
     words: query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean),
@@ -226,6 +261,9 @@ export function createCatalog({
   const shardCache = new Map();
   const indexCache = new Map();
 
+  let searchGeneration;
+  let search;
+
   async function readJson(key, maxBytes, fresh = false) {
     const url = new URL(key, base);
     assert(url.origin === base.origin && url.pathname.startsWith(base.pathname));
@@ -237,9 +275,9 @@ export function createCatalog({
       assert(response.ok);
       const header = response.headers?.get('Content-Length');
       if (header) assert(Number(header) <= maxBytes);
-      const text = await response.text();
-      assert(text.length <= maxBytes && new TextEncoder().encode(text).byteLength <= maxBytes);
-      return JSON.parse(text);
+      const bytes = await response.arrayBuffer();
+      assert(bytes.byteLength <= maxBytes);
+      return JSON.parse(new TextDecoder().decode(bytes));
     } catch (error) {
       if (error instanceof CatalogError) throw error;
       throw new CatalogError('CATALOG_UNAVAILABLE', 'The catalog could not be loaded. Please try again shortly.');
@@ -325,7 +363,7 @@ export function createCatalog({
           text: [entry.repo, entry.name, entry.description, ...terms].join(' ').normalize('NFKC').toLowerCase(),
         };
       });
-      return { index: entries, stars: [...entries].sort(popularityOrder) };
+      return { index: entries, stars: value.ranked ? entries : [...entries].sort(popularityOrder) };
     }, 1);
     return cached[order];
   }
@@ -333,7 +371,36 @@ export function createCatalog({
   async function matches(value, options, order = 'index') {
     const filter = filterOptions(options);
     const extra = metadataFilters(options);
-    if (!hasMetadataFilters(extra) && filter.agent === 'all' && filter.terms.length === 0 && filter.words.length === 0 && filter.source === 'any') return null;
+    const simple = !hasMetadataFilters(extra) && filter.agent === 'all' &&
+      !filter.terms.length && !filter.words.length && filter.source === 'any';
+    if (simple && !filter.minCommits && !filter.starBand) return null;
+    const featured = value.defaultIndices && filter.minCommits === '1000' && filter.starBand === 'low';
+    if (featured && simple) return value.defaultIndices;
+    if (featured) {
+      // The small file is already restricted to these two filter values.
+      filter.minCommits = '';
+      filter.starBand = '';
+      filter.featuredCount = value.defaultIndices.length;
+    }
+    if ((filter.minCommits || filter.starBand) && value.stats.assetsVersion !== 1) {
+      throw new CatalogError('INVALID_FILTER', 'Activity filters require an updated catalog.');
+    }
+    if (value.stats.assetsVersion === 1) {
+      const {searchClient} = await import('./search-client.js');
+      const prefix = value.generation + '/';
+      if (searchGeneration !== value.generation) {
+        search = searchClient(new URL(prefix, base).href, value.total,
+          name => readJson(prefix + name + '.json', 67_108_864));
+        searchGeneration = value.generation;
+      }
+      try {
+        const positions = await search(filter, extra);
+        return featured ? positions.map(i => value.defaultIndices[i]) : positions;
+      } catch (error) {
+        if (['404', '410'].includes(error.message)) throw new MissingCatalogFileError();
+        throw error;
+      }
+    }
     const entries = await searchIndex(value, order);
     return entries.filter((entry) => {
       const terms = filter.source === 'any' ? entry.terms : entry[`${filter.source}Terms`];
@@ -346,14 +413,19 @@ export function createCatalog({
   }
 
   async function getSites(value, indices, expectedIds) {
+    const definitions = indices.map(index => locateShard(value.shards, index));
+    const queue = new Set(definitions).values();
     const needed = new Map();
-    for (const index of indices) {
-      const definition = locateShard(value.shards, index);
-      if (!needed.has(definition.key)) needed.set(definition.key, { definition, values: await shard(value, definition) });
+    async function loadNext() {
+      const {value: definition, done} = queue.next();
+      if (done) return;
+      needed.set(definition.key, await shard(value, definition));
+      return loadNext();
     }
+    await Promise.all(Array.from({length: Math.min(4, indices.length)}, loadNext));
     return indices.map((index, position) => {
-      const definition = locateShard(value.shards, index);
-      const site = needed.get(definition.key).values[index - definition.start];
+      const definition = definitions[position];
+      const site = needed.get(definition.key)[index - definition.start];
       if (expectedIds) assert(site.id === expectedIds[position]);
       // Callers cannot mutate our cached catalog through returned nested arrays.
       return structuredClone(site);
@@ -362,7 +434,12 @@ export function createCatalog({
 
   return {
     async loadFacets() {
-      return withGenerationRetry(async (value) => ({generation: value.generation, facets: facetCounts(await searchIndex(value))}));
+      return withGenerationRetry(async value => {
+        const facets = value.stats.assetsVersion === 1
+          ? await readJson(value.generation + '/facets.json', 1_048_576)
+          : facetCounts(await searchIndex(value));
+        return {generation: value.generation, facets};
+      });
     },
     async loadStats() {
       return structuredClone((await manifest()).stats);
@@ -379,12 +456,17 @@ export function createCatalog({
         let matching = await matches(value, options, order);
         // Browse ranks the complete matching set before pagination. Rooms use
         // index order explicitly to look up their deterministic entry positions.
-        if (matching === null && order === 'stars') matching = await searchIndex(value, order);
+        if (matching === null && order === 'stars' && !value.ranked) matching = await searchIndex(value, order);
         const total = matching === null ? value.total : matching.length;
         const end = Math.min(offset + limit, total);
         const entries = matching === null ? null : matching.slice(offset, end);
-        const indices = entries ? entries.map((entry) => entry.index) : Array.from({ length: Math.max(0, end - offset) }, (_, index) => offset + index);
-        const sites = await getSites(value, indices, entries?.map((entry) => entry.id));
+        // Only materialize positions for this page. A worker can return tens
+        // of thousands of matches in a single transferable typed array.
+        const indices = entries
+          ? Array.from(entries, entry => entry.index ?? entry)
+          : Array.from({length: Math.max(0, end - offset)}, (_, i) => offset + i);
+        const expected = entries?.[0]?.id ? entries.map(entry => entry.id) : undefined;
+        const sites = await getSites(value, indices, expected);
         return { sites, total, offset, nextOffset: end < total ? end : null, generation: value.generation };
       });
     },
@@ -394,8 +476,8 @@ export function createCatalog({
         const count = matching === null ? value.total : matching.length;
         if (count === 0) throw new CatalogError('EMPTY_CATALOG', 'No verified games match these filters yet.');
         const selected = uniformRandomIndex(count, fillRandomValues);
-        const index = matching === null ? selected : matching[selected].index;
-        const [site] = await getSites(value, [index], matching === null ? undefined : [matching[selected].id]);
+        const entry = matching?.[selected] ?? selected;
+        const [site] = await getSites(value, [entry.index ?? entry], entry.id ? [entry.id] : undefined);
         return { site };
       });
     },

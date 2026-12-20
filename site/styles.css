@@ -9,10 +9,14 @@
 .site-card .card-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .site-card .card-repo { overflow-wrap: anywhere; }
 body.player-active { overflow: hidden; }
-dialog.game-player { position: fixed; inset: 0; width: 100%; max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; overflow: hidden; }
-.game-player .room-shell { height: 100%; }
+dialog.game-player { position: fixed; inset: 0; width: 100%; min-width: 0; max-width: 100vw; box-sizing: border-box; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; overflow: hidden; }
+.game-player .room-shell { height: 100%; min-width: 0; width: 100%; max-width: 100%; overflow: hidden; }
 .game-player .room-header { background: #fafaf8; }
 .game-player .frame-host { min-width: 0; }
+/* A dialog's grid children must not expand to the iframe's intrinsic width on phones. */
+.game-player .game-stage, .game-player .frame-host, .game-player .frame-host iframe { min-width: 0; max-width: 100%; }
+.game-player .room-nav { min-width: 0; width: 100%; max-width: 100%; }
+.game-player .room-nav button { overflow: hidden; text-overflow: ellipsis; }
 #player-history-list button { text-align: left; white-space: normal; overflow-wrap: anywhere; min-height: 48px; }
 #player-history-list small { display: block; }
 #player-history-list [aria-current="true"] { border-inline-start: 4px solid var(--bs-danger, #dc3545); }
@@ -21,9 +25,5 @@ dialog.game-player { position: fixed; inset: 0; width: 100%; max-width: none; he
   .player-sheet { position: fixed; inset: auto 0 0; width: 100%; max-height: 70dvh; margin: 0; border-radius: 16px 16px 0 0; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 }
 
-/* A dialog's grid children must not expand to the iframe's intrinsic width on phones. */
-dialog.game-player { min-width: 0; max-width: 100vw; box-sizing: border-box; }
-.game-player .room-shell { min-width: 0; width: 100%; max-width: 100%; overflow: hidden; }
-.game-player .game-stage, .game-player .frame-host, .game-player .frame-host iframe { min-width: 0; max-width: 100%; }
-.game-player .room-nav { min-width: 0; width: 100%; max-width: 100%; }
-.game-player .room-nav button { overflow: hidden; text-overflow: ellipsis; }
+#activity-filters[hidden] { display: none !important; }
+#activity-filters select { min-height: 44px; }

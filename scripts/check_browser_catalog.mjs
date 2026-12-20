@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Validate exported JSON through the exact browser catalog adapter before Pages
  * publication. This is a data-contract check, not a claim of rendered UI QA. */
+import {forEachSequential} from './for-each.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -28,7 +29,7 @@ export async function checkBrowserCatalog(directory) {
   const manifest = JSON.parse(await readFile(path.join(root, 'manifest.json'), 'utf8'));
   const catalog = createCatalog({baseUrl: origin + prefix, fetcher});
   const stats = await catalog.loadStats();
-  // Every entry in the compact index is parsed here, including metadata.
+  // Raw exports exercise the legacy index parser. Bundles serve static facets.
   await catalog.loadFacets();
   // Read via the same checked path as the adapter; do not trust indexKey as a path.
   const response = await fetcher(origin + prefix + manifest.indexKey);
@@ -37,12 +38,16 @@ export async function checkBrowserCatalog(directory) {
   // Browse order is independent of physical shard positions. Missing legacy
   // counts are unknown and rank after known zeroes, with index order for ties.
   const ranked = [...index].sort((a, b) => {
+    if (manifest.sort === 'commits-desc' && a.commits !== b.commits) {
+      return (b.commits ?? -1) - (a.commits ?? -1);
+    }
     if (a.stars == null) return b.stars == null ? a.index - b.index : 1;
     if (b.stars == null) return -1;
     return b.stars - a.stars || a.index - b.index;
   });
   const ids = new Set();
-  for (let offset = 0; offset < stats.eligibleSites; offset += 50) {
+  await forEachSequential(Array(Math.ceil(stats.eligibleSites / 50)).keys(), async pageNumber => {
+    const offset = pageNumber * 50;
     try {
       const page = await catalog.loadSites({offset, limit: 50});
       assert.equal(page.total, stats.eligibleSites);
@@ -50,6 +55,7 @@ export async function checkBrowserCatalog(directory) {
       for (const [n, site] of page.sites.entries()) {
         const entry = ranked[offset + n];
         assert.equal(site.id, entry.id, `Index/detail mismatch at ranked offset ${offset + n}`);
+        if (manifest.sort === 'commits-desc') assert.equal(site.commits, entry.commits);
         if (Object.hasOwn(entry, 'stars')) assert.equal(site.stars, entry.stars, `Star-count mismatch for ${site.id}`);
         if (Object.hasOwn(entry, 'starsCheckedAt')) assert.equal(site.starsCheckedAt, entry.starsCheckedAt, `Star-check timestamp mismatch for ${site.id}`);
         assert(!ids.has(site.id), `Duplicate site ${site.id}`);
@@ -58,14 +64,14 @@ export async function checkBrowserCatalog(directory) {
     } catch (error) {
       throw new Error(`Browser catalog rejected page at offset ${offset}: ${error.message}`, {cause: error});
     }
-  }
+  });
   assert.equal(ids.size, stats.eligibleSites);
   // Exercise the index-backed path even when metadata has not yet been enriched.
   await catalog.loadSites({source: 'page', limit: 1});
   await catalog.loadSites({query: 'game', limit: 1});
   await catalog.loadSites({genre: 'unknown', limit: 1});
   if (stats.eligibleSites > 0) await catalog.randomSite();
-  console.log(`Browser catalog contract passed: ${ids.size} sites, all index entries and detail shards.`);
+  console.log(`Browser catalog contract passed: ${ids.size} sites, all ranked IDs and detail shards.`);
   return {sites: ids.size, generation: stats.generation};
 }
 

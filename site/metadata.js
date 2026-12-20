@@ -10,7 +10,7 @@ export function parseMetadata(value, repo = null) {
   const result = {schemaVersion: 1};
   for (const key of TAG_FIELDS) {
     const values = value[key] ?? [];
-    ensure(Array.isArray(values) && values.length <= 40 && values.every(v => text(v, 64) && v.length && !/[\u0000-\u001f]/.test(v)));
+    ensure(Array.isArray(values) && values.length <= 40 && values.every(v => text(v, 64) && v.length && [...v].every(c => c.charCodeAt(0) >= 32)));
     result[key] = [...new Set(values)].sort();
   }
   const players = value.playerCount ?? null;

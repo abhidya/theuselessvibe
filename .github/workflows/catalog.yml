@@ -34,6 +34,9 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - run: npm ci
+      - run: python3 -m pip install -r requirements-dev.txt
+      - run: npm run lint
       - name: Test collector and browser catalog
         run: |
           python3 -m unittest discover -s tests -p 'test_*.py'
@@ -44,10 +47,15 @@ jobs:
         run: |
           mkdir -p .cache
           prior_run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=catalog-checkpoint&per_page=100" --jq '[.artifacts[] | select(.expired == false) | select(.workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .workflow_run.id // empty')
-          if [ -n "$prior_run" ]; then
-            gh run download "$prior_run" --repo "$GITHUB_REPOSITORY" --name catalog-checkpoint --dir .cache
-          fi
+          test -n "$prior_run" || { echo "Missing checkpoint. Refusing to restart discovery."; exit 1; }
+          gh run download "$prior_run" --repo "$GITHUB_REPOSITORY" --name catalog-checkpoint --dir .cache
+          test -s .cache/catalog.sqlite
+      - name: Export the saved collection for code-only deployments
+        if: github.event_name == 'push'
+        run: python3 scripts/collect.py --config config/search.json --state .cache/catalog.sqlite --output site/data --export-only
       - name: Collect a resumable batch and export static files
+        id: collect
+        if: github.event_name != 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           START_FRESH: ${{ inputs.refresh == true && 'true' || 'false' }}
@@ -56,7 +64,7 @@ jobs:
           if [ "$START_FRESH" = "true" ]; then args+=(--refresh); fi
           python3 scripts/collect.py --config config/search.json --state .cache/catalog.sqlite --output site/data --max-seconds 600 --retry-unresolved "${args[@]}"
       - name: Preserve SQLite progress
-        if: ${{ always() && hashFiles('.cache/catalog.sqlite') != '' }}
+        if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure')
         uses: actions/upload-artifact@v7
         with:
           name: catalog-checkpoint
@@ -68,10 +76,32 @@ jobs:
         run: |
           python3 scripts/check_export.py site/data
           node scripts/check_browser_catalog.mjs site/data
+      - name: Restore public activity counts
+        uses: actions/cache/restore@v5
+        with:
+          path: .cache/activity.json
+          key: activity-v1-${{ github.run_id }}
+          restore-keys: activity-v1-
+      - name: Refresh new and stale activity counts
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/activity.py site/data --refresh
+      - name: Save public activity counts
+        if: github.event_name != 'push'
+        uses: actions/cache/save@v5
+        with:
+          path: .cache/activity.json
+          key: activity-v1-${{ github.run_id }}
+      - name: Precompute and verify the Pages bundle
+        run: |
+          npm run build -- site "$RUNNER_TEMP/pages"
+          python3 scripts/check_export.py "$RUNNER_TEMP/pages/data"
+          node scripts/check_browser_catalog.mjs "$RUNNER_TEMP/pages/data"
       - name: Package website
         uses: actions/upload-pages-artifact@v4
         with:
-          path: site
+          path: ${{ runner.temp }}/pages
 
   deploy:
     needs: build
