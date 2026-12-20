@@ -21,7 +21,7 @@ Repository exclusions are case-insensitive. Use the exact collected URL for a UR
 
 ## Recovery
 
-- **No checkpoint:** collection starts fresh. Download `catalog-checkpoint` periodically if you want a backup beyond artifact retention.
+- **No checkpoint:** the workflow stops to protect progress. Restore the latest catalog-checkpoint artifact from backup before resuming. Download `catalog-checkpoint` periodically if you want a backup beyond artifact retention.
 - **Rate limit reached:** the collector records progress and resumes on a later run; do not raise concurrency to bypass GitHub limits.
 - **Failed export or tests:** the workflow does not publish that build. Inspect the failed step before rerunning.
 - **Pages not enabled:** select **GitHub Actions** under the repository's Pages publishing settings.

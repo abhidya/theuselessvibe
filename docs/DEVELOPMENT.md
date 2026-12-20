@@ -31,7 +31,9 @@ Adding only new discovery queries to an unfinished scan appends partitions witho
 
 The 0–1 star filter applies when a game first enters the collection. Games can stay after they gain stars. Independent, checkpointed GitHub repository checks refresh their current star counts and repository eligibility, even when they no longer appear in low-star search results. Exclusions and current eligibility checks still apply.
 
-Browse ranks the full matching collection by latest collected stars before pagination, with unknown counts last and deterministic ties. It does not rank by stars at admission. `starsCheckedAt` records the last successful star observation; older records may have a count without a timestamp. Temporary failures retain the last known count. Refreshes share the collector’s request and runtime budgets, so there is no guaranteed per-game refresh interval. Random play remains random, and room codes keep their deterministic ordering.
+The Pages build sorts by commit count descending, then stars descending, with unknown counts last and deterministic ties. The default view uses precomputed positions for repositories with at least 1,000 default-branch commits and 0 or 1 star. All games clears these limits, including games without activity counts. These filters never change admission or scan progress.
+
+`config/activity.json` stores public repository IDs mapped to [stars, commits] or null. Scheduled and manual runs refresh up to 480 observations in batches of 40 using GitHub GraphQL, prioritizing new games. The Actions cache holds these incremental observations separately from the scan checkpoint. A failed lookup retains the previous counts. The export uses the newer star observation and verifies that the entire set of collected IDs survives ranking.
 
 ## Local development
 
@@ -54,9 +56,9 @@ node scripts/check_browser_catalog.mjs "$output/data"
 python3 -m http.server 8000 --directory "$output"
 ```
 
-The build stages a copy of the static export. For the bundled preview it upgrades the old JSON inside that copy. It never opens the collector database. The generation’s first 12 full records and basic statistics are escaped and embedded in the HTML. No index, shard map or detail file is required for the first render. The manifest and validated detail shards load on demand. Shard boundaries can vary with record sizes. A page fetches at most four distinct shards concurrently.
+The build stages a copy of the static export. For the bundled preview it upgrades the old JSON inside that copy. It never opens the collector database. The default view’s first 12 full records and basic statistics are escaped and embedded in the HTML. No index, shard map or detail file is required for the first render. The manifest and validated detail shards load on demand. Shard boundaries can vary with record sizes. A page fetches at most four distinct shards concurrently.
 
-The build writes facet counts, filter bitsets, normalized substring search text, timestamps and a compact room list alongside the existing index. The search worker loads only the files needed for each query. Bit positions use the export’s star order, with the least significant bit first in each byte. Filtering keeps this order. A legacy export without a declared ordering retains the original ranking path. The original index remains available to older clients and the export validator.
+The build writes facet counts, filter bitsets, normalized substring search text, timestamps and a compact room list alongside the existing index. The search worker loads only the files needed for each query. Text searches within the default view use a separate subset index. Bit positions use the export’s commit order, with the least significant bit first in each byte. Filtering keeps this order. A legacy export without a declared ordering retains the original ranking path. The original index remains available to older clients and the export validator.
 
 ## Tests and collection
 
@@ -76,7 +78,7 @@ SQLite is the resumable collection state, not a browser dependency. Static JSON 
 
 ## Deployment and removals
 
-Use **Settings → Pages → GitHub Actions** for `Collect and deploy`. The workflow restores the latest SQLite checkpoint, collects a bounded batch, saves progress, validates the export and publishes the staged Pages bundle. It runs on main pushes, manual dispatch and a six-hour schedule. Collection is incremental across runs; completeness is explicitly recorded. Do not also use branch-based Pages publishing to replace the generated catalog with the old committed snapshot.
+Use **Settings → Pages → GitHub Actions** for `Collect and deploy`. The workflow restores the latest SQLite checkpoint, collects and saves a bounded batch on scheduled and manual runs, validates the export and publishes the staged Pages bundle. Main pushes only re-export the checkpoint. Scheduled runs are requested every six hours. Collection is incremental across runs; completeness is explicitly recorded. Do not also use branch-based Pages publishing to replace the generated catalog with the old committed snapshot.
 
 The public repository's checkpoint artifacts contain public metadata, not secrets. They expire after 90 days; download a backup when longer retention matters. Generated JSON and SQLite are otherwise ignored by Git.
 

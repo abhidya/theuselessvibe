@@ -5,6 +5,7 @@ import { createTrail, safeEntry } from './trail.js';
 const $ = id => document.getElementById(id);
 const PROJECT = 'https://github.com/abhidya/theuselessvibe';
 const state = {
+  minCommits: '1000', starBand: 'low',
   adapter: null, stats: null, query: '', tags: metadataFilters(), facetsGeneration: null, loading: false, busy: false,
   request: 0, selectionRequest: 0, nextOffset: null, generation: null,
   total: 0, shown: 0, seen: new Set(), site: null,
@@ -14,7 +15,12 @@ try { storage = window.localStorage; } catch { /* Storage is optional. */ }
 const trail = createTrail(storage);
 const count = new Intl.NumberFormat();
 const hasFilters = () => Boolean(state.query) || hasMetadataFilters(state.tags);
-const filters = () => ({query: state.query, ...state.tags});
+const activityEnabled = () => state.stats?.defaultCount !== undefined;
+const defaultView = () => state.minCommits === '1000' && state.starBand === 'low';
+const filters = () => ({
+  query: state.query, ...state.tags,
+  ...(activityEnabled() ? {minCommits: state.minCommits, starBand: state.starBand} : {}),
+});
 let searchTimer;
 
 function sourceURL(site) {
@@ -60,6 +66,10 @@ function siteCard(site) {
   stars.textContent = site.stars === null ? 'GitHub stars: unknown' :
     `${count.format(site.stars)} GitHub ${site.stars === 1 ? 'star' : 'stars'} (last collected)`;
   if (site.starsCheckedAt) stars.title = `Star count collected ${new Date(site.starsCheckedAt).toISOString()}`;
+  if (activityEnabled()) {
+    const commits = site.commits === null ? 'Unknown commits' : count.format(site.commits) + (site.commits === 1 ? ' commit' : ' commits');
+    stars.textContent = commits + ' · ' + stars.textContent;
+  }
   const description = document.createElement('p'); description.className = 'card-text small text-body-secondary';
   description.textContent = site.description || 'An overlooked project. Open it and explore.';
   const actions = document.createElement('div'); actions.className = 'mt-auto pt-2 d-flex flex-wrap gap-3 small';
@@ -126,7 +136,10 @@ async function loadMetadataFilters() {
 }
 function playerVisible() { return $('game-player').open; }
 function selectionCount() {
-  return hasFilters() || state.generation ? state.total : state.stats?.eligibleSites ?? 0;
+  if (hasFilters() || state.generation) return state.total;
+  if (activityEnabled() && defaultView()) return state.stats.defaultCount;
+  if (activityEnabled() && (state.minCommits || state.starBand)) return 0;
+  return state.stats?.eligibleSites ?? 0;
 }
 function updateControls() {
   const available = selectionCount();
@@ -134,10 +147,16 @@ function updateControls() {
   $('random-button').setAttribute('aria-busy', String(state.busy));
   $('random-button-label').textContent = state.busy ? 'Choosing a game…' : state.loading && !available ? 'Loading the collection…' :
     available ? `${count.format(available)} ${hasFilters() ? 'matching ' : ''}links to explore.` : 'No matching games in this snapshot.';
+  if (activityEnabled() && defaultView() && !hasFilters() && !state.busy && !state.loading) {
+    $('random-button-label').textContent = count.format(available) + ' games with 1,000+ commits and 0–1 stars.';
+  }
   $('resume-button').hidden = !trail.current;
   $('player-previous').disabled = !trail.canPrevious;
   $('player-next').disabled = state.busy || (!trail.canForward && (!state.adapter || !available));
   $('player-history').disabled = !trail.entries.length;
+  $('activity-filters').hidden = !activityEnabled();
+  $('default-games').hidden = defaultView() && !hasFilters();
+  $('all-games').hidden = !state.minCommits && !state.starBand && !hasFilters();
   $('clear-filters').hidden = !hasFilters();
   const active = Object.values(state.tags).filter(v => v !== '').length;
   $('active-filter-count').textContent = active ? `(${active})` : '';
@@ -153,7 +172,10 @@ function renderStats(stats) {
   $('eligible-count').textContent = count.format(stats.eligibleSites);
   $('catalog-notice').hidden = stats.complete || !stats.eligibleSites;
   $('catalog-notice').textContent = 'Collection is still in progress. Counts show checked links, not every matching repository.';
-  $('updated-at').textContent = `Catalog updated ${new Date(stats.generatedAt).toLocaleDateString()}. Most-starred games appear first, using the latest collected counts.`;
+  const ranking = activityEnabled()
+    ? 'Sorted by commits, then stars, highest first. Unknown counts come last.'
+    : 'Most-starred games appear first, using the latest collected counts.';
+  $('updated-at').textContent = `Catalog updated ${new Date(stats.generatedAt).toLocaleDateString()}. ${ranking}`;
   const search = new URL(stats.searchUrl);
   if (search.protocol === 'https:' && search.hostname === 'github.com' && search.pathname === '/search') $('search-link').href = search.href;
 }
@@ -186,7 +208,7 @@ async function loadPage(reset = false, initialPage = null) {
       state.seen.add(site.id); state.shown++; $('site-grid').append(siteCard(site));
     }
     $('directory-state').hidden = state.shown > 0;
-    if (!state.shown) directoryMessage('No games found.', hasFilters() ? 'Try fewer filters or clear your search.' : 'The collector has not published any matching links yet.');
+    if (!state.shown) directoryMessage('No games found.', activityEnabled() ? 'Try All games to see the full collection.' : hasFilters() ? 'Try fewer filters or clear your search.' : 'The collector has not published any matching links yet.');
     $('directory-count').textContent = state.shown ? `Showing ${count.format(state.shown)} of ${count.format(state.total)}` : '';
     $('load-more').hidden = state.nextOffset === null;
   } catch {
@@ -294,6 +316,10 @@ async function takeDetour() {
 }
 function applySearch() {
   if (!$('filter-form').reportValidity()) return;
+  if (activityEnabled()) {
+    state.minCommits = $('commit-filter').value;
+    state.starBand = $('star-filter').value;
+  }
   clearTimeout(searchTimer); state.query = $('catalog-query').value.trim();
   state.tags = metadataFilters(Object.fromEntries([...document.querySelectorAll('[data-metadata-filter]')].map(el => [el.dataset.metadataFilter, el.type === 'number' && el.value !== '' ? Number(el.value) : el.value])));
   state.selectionRequest++; state.busy = false; void loadPage(true);
@@ -316,7 +342,20 @@ $('game-player').addEventListener('cancel', event => { event.preventDefault(); c
 window.addEventListener('popstate', restoreNavigation);
 $('filter-form').addEventListener('submit', event => { event.preventDefault(); applySearch(); });
 $('catalog-query').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(applySearch, 220); });
-$('clear-filters').addEventListener('click', () => { $('catalog-query').value = ''; document.querySelectorAll('[data-metadata-filter]').forEach(el => { el.value = ''; }); applySearch(); });
+function clearSearch() {
+  $('catalog-query').value = '';
+  document.querySelectorAll('[data-metadata-filter]').forEach(el => { el.value = ''; });
+  applySearch();
+}
+$('clear-filters').addEventListener('click', clearSearch);
+$('all-games').addEventListener('click', () => {
+  $('commit-filter').value = ''; $('star-filter').value = ''; clearSearch();
+});
+$('default-games').addEventListener('click', () => {
+  $('commit-filter').value = '1000'; $('star-filter').value = 'low'; clearSearch();
+});
+$('commit-filter').addEventListener('change', applySearch);
+$('star-filter').addEventListener('change', applySearch);
 $('metadata-filters').addEventListener('toggle', () => { if ($('metadata-filters').open) void loadMetadataFilters(); });
 document.querySelectorAll('[data-metadata-filter]').forEach(el => el.addEventListener('change', () => { if ($('filter-form').reportValidity()) applySearch(); }));
 $('load-more').addEventListener('click', () => void loadPage());
@@ -333,7 +372,7 @@ async function initialize() {
     state.adapter = createCatalog();
     renderStats(initialPage?.stats ?? await state.adapter.loadStats());
     updateControls();
-    await loadPage(true, hasFilters() ? null : initialPage);
+    await loadPage(true, hasFilters() || !defaultView() ? null : initialPage);
   } catch { directoryMessage('The collection could not load.', 'Try again when a catalog is available.', true); }
   finally { state.loading = false; updateControls(); }
 }

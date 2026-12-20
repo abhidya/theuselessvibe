@@ -25,7 +25,7 @@ export function searchClient(base, total, read) {
       worker = null;
     };
   }
-  return async (filter, extra) => {
+  async function run(filter, extra) {
     if (typeof Worker === 'undefined') {
       const {findPositions} = await import('./search.js');
       return findPositions(total, filter, extra, read);
@@ -37,5 +37,19 @@ export function searchClient(base, total, read) {
       pending.set(id, {resolve, reject});
       worker.postMessage({id, base, total, filter, extra});
     });
+  }
+  // Paging and random selection reuse the last match set until the query or generation changes.
+  let lastKey;
+  let lastResult;
+  return (filter, extra) => {
+    const key = JSON.stringify([filter, extra]);
+    if (lastKey !== key) {
+      lastKey = key;
+      lastResult = run(filter, extra).catch(error => {
+        if (lastKey === key) lastKey = undefined;
+        throw error;
+      });
+    }
+    return lastResult;
   };
 }

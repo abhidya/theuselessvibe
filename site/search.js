@@ -1,8 +1,15 @@
 import {FILTER_FIELDS} from './metadata.js';
 
-// Each bit is a physical catalog position, already ranked by popularity.
+// Each bit is a physical catalog position, already ranked by the exporter.
 export async function findPositions(total, filter, extra, read) {
+  if (filter.featuredCount !== undefined) {
+    const subset = await read('featured');
+    total = filter.featuredCount;
+    read = name => subset[name];
+  }
   const groups = [];
+  if (filter.minCommits) groups.push([['minCommits', filter.minCommits]]);
+  if (filter.starBand) groups.push([['starBand', filter.starBand]]);
   for (const [key, field] of Object.entries({...FILTER_FIELDS, players: 'players'})) {
     if (extra[key] !== '') groups.push([[field, String(extra[key])]]);
   }

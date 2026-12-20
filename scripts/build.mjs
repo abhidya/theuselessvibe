@@ -17,6 +17,12 @@ export function prepareSearch(entries) {
     masks.get(key)[index >>> 3] |= 1 << (index & 7);
   }
   const rows = entries.map((entry, index) => {
+    if (entry.commits == null) mark('minCommits', 'unknown', index);
+    if (entry.commits >= 100) mark('minCommits', '100', index);
+    if (entry.commits >= 1000) mark('minCommits', '1000', index);
+    const band = entry.stars == null ? 'unknown' : entry.stars >= 2 ? 'higher' : String(entry.stars);
+    mark('starBand', band, index);
+    if (band === '0' || band === '1') mark('starBand', 'low', index);
     const metadata = parseMetadata(entry.metadata, entry.repo);
     for (const field of TAG_FIELDS) {
       const tags = metadata[field];
@@ -45,35 +51,37 @@ export function prepareSearch(entries) {
 
 export async function build(source, destination) {
   if (resolve(source) === resolve(destination)) throw Error('Build output must be separate from source');
-  await cp(source, destination, {recursive: true});
+  const input = resolve(source, 'data');
+  // The ranked export contains every source ID. Avoid publishing a second,
+  // unranked copy of the entire catalog alongside it.
+  await cp(source, destination, {recursive: true, filter: file => resolve(file) !== input});
   const root = join(destination, 'data');
   const read = async key => JSON.parse(await readFile(join(root, key), 'utf8'));
-  let manifest = await read('manifest.json');
-  // The checked-in preview predates popularity ordering. Re-export only
-  // that copy, without opening the collector or changing source data.
-  if (manifest.generation === 'local-20261107' && !manifest.sort) {
-    execFileSync('python3', ['scripts/preview.py', root]);
-    manifest = await read('manifest.json');
-  }
-  const {generation, eligibleSites, generatedAt, complete, searchUrl} = manifest;
-  if (!/^[a-f0-9]{20}$/.test(generation) || manifest.sort !== 'stars-desc') throw Error('Expected ranked export');
+  // Repack the staged copy only. The original export and checkpoint stay intact.
+  execFileSync('python3', ['scripts/activity.py', input, root], {stdio: 'inherit'});
+  const manifest = await read('manifest.json');
+  const {generation, eligibleSites, generatedAt, complete, searchUrl, defaultIndices} = manifest;
+  if (!/^[a-f0-9]{20}$/.test(generation) || manifest.sort !== 'commits-desc') throw Error('Expected ranked export');
   const index = await read(generation + '/index.json');
+  const first = defaultIndices.slice(0, 12);
   const sites = [];
-  const firstShards = [];
-  let count = 0;
+  let start = 0;
   for (const shard of manifest.shards) {
-    if (count >= 12) break;
-    if (!shard.key.startsWith(generation + '/') || !/^\d{4,12}\.json$/.test(shard.key.slice(generation.length + 1))) {
-      throw Error('Invalid detail shard');
+    const end = start + shard.count;
+    const offsets = first.filter(i => i >= start && i < end).map(i => i - start);
+    if (offsets.length) {
+      sites.push(read(shard.key).then(records => offsets.map(i => records[i])));
     }
-    firstShards.push(read(shard.key));
-    count += shard.count;
+    start = end;
+    if (!first.length || end > first.at(-1)) break;
   }
-  for (const shard of await Promise.all(firstShards)) sites.push(...shard.slice(0, 12 - sites.length));
+  const cards = (await Promise.all(sites)).flat();
   const assets = prepareSearch(index);
-  assets.home = {stats: {generation, eligibleSites, generatedAt, complete, searchUrl}, sites};
+  // Queries scoped to the default list should never need the full text index.
+  assets.featured = prepareSearch(defaultIndices.map(i => index[i]));
+  assets.home = {stats: {generation, eligibleSites, generatedAt, complete, searchUrl, defaultCount: defaultIndices.length}, sites: cards};
   parseHome(assets.home);
-  if (index.length !== eligibleSites || sites.some((site, i) => site.id !== index[i].id)) throw Error('Inconsistent home page');
+  if (index.length !== eligibleSites || cards.some((site, i) => site.id !== index[first[i]].id)) throw Error('Inconsistent home page');
   assets.rooms = index.map(({id, index, repo, name}) => ({id, index, repo, name}));
   const dir = join(destination, 'data', generation);
   await Promise.all(Object.entries(assets).map(([key, value]) =>

@@ -47,7 +47,16 @@ def popularity_key(site: dict) -> tuple:
     return count, site.get("updatedAt") or "", str(site["id"])
 
 
-def export_catalog(sites: list[dict], metadata: dict, output_dir: Path) -> dict:
+def activity_key(site: dict) -> tuple:
+    commits = site.get("commits")
+    return (commits if commits is not None else -1, *popularity_key(site))
+
+
+def featured(site: dict) -> bool:
+    return (site.get("commits") or 0) >= 1000 and site.get("stars") in (0, 1)
+
+
+def export_catalog(sites: list[dict], metadata: dict, output_dir: Path, *, activity=False) -> dict:
     """Write index, shards, then manifest, returning the completed manifest.
 
     Full sites retain the collector's schema. The compact index stores the
@@ -70,7 +79,7 @@ def export_catalog(sites: list[dict], metadata: dict, output_dir: Path) -> dict:
         if site["stars"] is None:
             site["starsCheckedAt"] = None
         ordered.append(site)
-    ordered.sort(key=popularity_key, reverse=True)
+    ordered.sort(key=activity_key if activity else popularity_key, reverse=True)
     ids = [str(site["id"]) for site in ordered]
     if len(ids) != len(set(ids)):
         raise ValueError("Catalog site IDs must be unique")
@@ -101,9 +110,14 @@ def export_catalog(sites: list[dict], metadata: dict, output_dir: Path) -> dict:
             "pageTerms": sorted({str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term") and signal.get("source") == "page"}),
             "readmeTerms": sorted({str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term") and signal.get("source") == "readme"}),
         })
+        if activity:
+            index[-1]["commits"] = site.get("commits")
     # Include metadata so a refreshed, unchanged dataset still has a coherent
     # generation with its new collection timestamp and coverage information.
-    generation = hashlib.sha256(_encode({"sites": ordered, "metadata": metadata})).hexdigest()[:20]
+    snapshot = {"sites": ordered, "metadata": metadata}
+    if activity:
+        snapshot["activity"] = True
+    generation = hashlib.sha256(_encode(snapshot)).hexdigest()[:20]
     generation_dir = output_dir / generation
     generation_dir.mkdir(parents=True, exist_ok=True)
     shards = []
@@ -130,7 +144,7 @@ def export_catalog(sites: list[dict], metadata: dict, output_dir: Path) -> dict:
     configured_terms = [term.lower() for term in configured_terms if isinstance(term, str)]
     manifest = {
         "schemaVersion": 1,
-        "sort": "stars-desc",
+        "sort": "commits-desc" if activity else "stars-desc",
         "generation": generation,
         "query": metadata.get("query", metadata.get("baseQuery", "")),
         "searchUrl": metadata["searchUrl"],
@@ -149,6 +163,8 @@ def export_catalog(sites: list[dict], metadata: dict, output_dir: Path) -> dict:
     for key in ("searchQueries", "unresolvedPartitions", "excludedRepositories", "coverageNote", "pendingMetadataChecks", "metadataCheckedSites", "metadataPartialSites", "pendingAttributionChecks", "unavailableAttributionChecks", "pendingStarRefreshes", "pendingScanStarRefreshes", "unavailableStarRefreshes", "carriedForwardSites", "currentScanEligibleSites", "pendingPartitions", "pendingRepositoryChecks", "discoveredRepositories", "reportedMatchesByQuery", "scanStartedAt", "scanFinishedAt", "attributionScope"):
         if key in metadata:
             manifest[key] = metadata[key]
+    if activity:
+        manifest["defaultIndices"] = [i for i, site in enumerate(ordered) if featured(site)]
     previous_generation = None
     manifest_path = output_dir / "manifest.json"
     if manifest_path.is_file():

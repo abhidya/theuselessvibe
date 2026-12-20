@@ -38,6 +38,9 @@ export async function checkBrowserCatalog(directory) {
   // Browse order is independent of physical shard positions. Missing legacy
   // counts are unknown and rank after known zeroes, with index order for ties.
   const ranked = [...index].sort((a, b) => {
+    if (manifest.sort === 'commits-desc' && a.commits !== b.commits) {
+      return (b.commits ?? -1) - (a.commits ?? -1);
+    }
     if (a.stars == null) return b.stars == null ? a.index - b.index : 1;
     if (b.stars == null) return -1;
     return b.stars - a.stars || a.index - b.index;
@@ -52,6 +55,7 @@ export async function checkBrowserCatalog(directory) {
       for (const [n, site] of page.sites.entries()) {
         const entry = ranked[offset + n];
         assert.equal(site.id, entry.id, `Index/detail mismatch at ranked offset ${offset + n}`);
+        if (manifest.sort === 'commits-desc') assert.equal(site.commits, entry.commits);
         if (Object.hasOwn(entry, 'stars')) assert.equal(site.stars, entry.stars, `Star-count mismatch for ${site.id}`);
         if (Object.hasOwn(entry, 'starsCheckedAt')) assert.equal(site.starsCheckedAt, entry.starsCheckedAt, `Star-check timestamp mismatch for ${site.id}`);
         assert(!ids.has(site.id), `Duplicate site ${site.id}`);

@@ -43,6 +43,28 @@
           <span class="small text-body-secondary"><strong id="eligible-count">—</strong> links</span>
         </div>
         <form id="filter-form" role="search" aria-label="Search the game collection" class="mb-3">
+          <div id="activity-filters" class="d-flex flex-wrap align-items-end gap-2 mb-3" hidden>
+            <label class="flex-grow-1 small" for="commit-filter">Default branch commits
+              <select id="commit-filter" class="form-select mt-1">
+                <option value="1000" selected>1,000+ commits</option>
+                <option value="100">100+ commits</option>
+                <option value="">Any commit count</option>
+                <option value="unknown">Unknown commits</option>
+              </select>
+            </label>
+            <label class="flex-grow-1 small" for="star-filter">GitHub stars
+              <select id="star-filter" class="form-select mt-1">
+                <option value="low" selected>0–1 stars</option>
+                <option value="0">0 stars</option>
+                <option value="1">1 star</option>
+                <option value="higher">2+ stars</option>
+                <option value="">Any star count</option>
+                <option value="unknown">Unknown stars</option>
+              </select>
+            </label>
+            <button type="button" id="all-games" class="btn btn-outline-secondary">All games</button>
+            <button type="button" id="default-games" class="btn btn-outline-secondary" hidden>Restore default</button>
+          </div>
           <label for="catalog-query" class="visually-hidden">Search game names and descriptions</label>
           <div class="input-group">
             <input id="catalog-query" name="query" class="form-control" type="search" placeholder="Search games…" maxlength="200" autocomplete="off">
