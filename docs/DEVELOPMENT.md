@@ -35,7 +35,30 @@ Browse ranks the full matching collection by latest collected stars before pagin
 
 ## Local development
 
-Python 3.12+ and Node.js 22+. No application package installation or backend is needed.
+Use Python 3.12+ and Node.js 22.22.2 or 24.15+ LTS. The build and checks use development dependencies. The published site runs entirely in the browser.
+
+```bash
+npm ci
+python3 -m pip install -r requirements-dev.txt
+npm run lint
+```
+
+The pull request and publishing workflows run ESLint with the recommended JavaScript rules, async checks and html-eslint markup checks, Stylelint with its recommended CSS rules, and Ruff with import, bugbear and performance checks. These apply to the application, scripts and tests. Inline suppressions do not silence the checks.
+
+## Preview without running a scan
+
+```bash
+output=$(mktemp -d)
+npm run build -- site "$output"
+node scripts/check_browser_catalog.mjs "$output/data"
+python3 -m http.server 8000 --directory "$output"
+```
+
+The build stages a copy of the static export. For the bundled preview it upgrades the old JSON inside that copy. It never opens the collector database. The generation’s first 12 full records and basic statistics are escaped and embedded in the HTML. No index, shard map or detail file is required for the first render. The manifest and validated detail shards load on demand. Shard boundaries can vary with record sizes. A page fetches at most four distinct shards concurrently.
+
+The build writes facet counts, filter bitsets, normalized substring search text, timestamps and a compact room list alongside the existing index. The search worker loads only the files needed for each query. Bit positions use the export’s star order, with the least significant bit first in each byte. Filtering keeps this order. A legacy export without a declared ordering retains the original ranking path. The original index remains available to older clients and the export validator.
+
+## Tests and collection
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py'
@@ -53,7 +76,7 @@ SQLite is the resumable collection state, not a browser dependency. Static JSON 
 
 ## Deployment and removals
 
-Use **Settings → Pages → GitHub Actions** for `Collect and deploy`. The workflow restores the latest SQLite checkpoint, collects a bounded batch, saves progress, validates the export and publishes `site/`. It runs on main pushes, manual dispatch and a six-hour schedule. Collection is incremental across runs; completeness is explicitly recorded. Do not also use branch-based Pages publishing to replace the generated catalog with the old committed snapshot.
+Use **Settings → Pages → GitHub Actions** for `Collect and deploy`. The workflow restores the latest SQLite checkpoint, collects a bounded batch, saves progress, validates the export and publishes the staged Pages bundle. It runs on main pushes, manual dispatch and a six-hour schedule. Collection is incremental across runs; completeness is explicitly recorded. Do not also use branch-based Pages publishing to replace the generated catalog with the old committed snapshot.
 
 The public repository's checkpoint artifacts contain public metadata, not secrets. They expire after 90 days; download a backup when longer retention matters. Generated JSON and SQLite are otherwise ignored by Git.
 

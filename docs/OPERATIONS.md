@@ -30,7 +30,7 @@ Repository exclusions are case-insensitive. Use the exact collected URL for a UR
 
 ## Deployment scope
 
-Only `site/` is published. SQLite, tokens, collector source, Actions artifacts, and issue-management controls are not placed in the Pages bundle. The public source repository and its build artifacts remain readable under GitHub's normal permissions.
+Only the staged Pages bundle built from `site/` is published. SQLite, tokens, collector source, Actions artifacts, and issue-management controls are not placed in the Pages bundle. The public source repository and its build artifacts remain readable under GitHub's normal permissions.
 
 ## URL failures and scan priority
 

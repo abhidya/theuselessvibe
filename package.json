@@ -8,8 +8,22 @@
     "test": "node --test tests/*.test.mjs",
     "test:python": "python3 -m unittest discover -s tests -p 'test_*.py'",
     "collect": "python3 scripts/collect.py --state .cache/catalog.sqlite --output site/data --config config/search.json",
-    "serve": "python3 -m http.server 8000 --directory site"
+    "serve": "python3 -m http.server 8000 --directory site",
+    "lint": "eslint . --max-warnings 0 && stylelint \"**/*.css\" --max-warnings 0 --ignore-disables && ruff check --ignore-noqa --no-respect-gitignore .",
+    "build": "node scripts/build.mjs"
   },
-  "engines": {"node": ">=22"},
-  "license": "MIT"
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@html-eslint/eslint-plugin": "^0.70.0",
+    "@html-eslint/parser": "^0.70.0",
+    "bootstrap": "5.3.8",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "stylelint": "^18.2.0",
+    "stylelint-config-recommended": "^19.1.0"
+  }
 }

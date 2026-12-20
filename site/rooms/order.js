@@ -30,7 +30,7 @@ export async function roomOrder(code, entries, subtle = globalThis.crypto.subtle
   const ids = new Set();
   const ranked = [];
   // Bounded batches avoid queuing thousands of crypto operations at once.
-  for (let start = 0; start < entries.length; start += 128) {
+  async function rankBatch(start) {
     const batch = entries.slice(start, start + 128);
     for (const entry of batch) {
       if (typeof entry.id !== 'string' || !entry.id || ids.has(entry.id)) {
@@ -43,7 +43,9 @@ export async function roomOrder(code, entries, subtle = globalThis.crypto.subtle
       const rank = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
       return { entry, key: `${rank}:${entry.id}` };
     })));
+    if (start + 128 < entries.length) await rankBatch(start + 128);
   }
+  await rankBatch(0);
   ranked.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   return ranked.map(item => item.entry);
 }

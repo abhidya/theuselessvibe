@@ -1,3 +1,4 @@
+import {forEachSequential} from '../scripts/for-each.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -122,14 +123,14 @@ test('refresh restores position/history per room and edition, never the auto tog
 });
 
 test('corrupt/disabled storage does not stop play, and local history is bounded', async () => {
-  for (const disk of [null, { getItem: () => '{broken', setItem() {} }, { getItem() { throw Error(); }, setItem() { throw Error(); } }]) {
+  await forEachSequential([null, { getItem: () => '{broken', setItem() {} }, { getItem() { throw Error(); }, setItem() { throw Error(); } }], async (disk) => {
     const session = fixture({ storage: disk });
     await session.join('PIZZA');
     assert.ok(session.state.site);
-  }
+  });
   const session = fixture({ storage: storage() });
   await session.join('PIZZA');
-  for (let i = 0; i < 110; i++) await session.move(1);
+  await Array.fromAsync({length: 110}, () => session.move(1));
   assert.equal(session.state.history.length, 100);
 });
 
@@ -215,9 +216,9 @@ test('expired share editions and mid-session catalog changes fail explicitly rat
 test('empty, malformed, duplicate, missing or mismatched room catalogs are rejected', async () => {
   const fixture = catalogFixture();
   await assert.rejects(loadRoomCatalog({ ...fixture, edition: '../escape' }));
-  for (const values of [[], {}, entries.slice(1), entries.map((row, i) => ({ ...row, id: 'duplicate' })), entries.map(row => ({ ...row, index: 99 }))]) {
+  await forEachSequential([[], {}, entries.slice(1), entries.map(row => ({ ...row, id: 'duplicate' })), entries.map(row => ({ ...row, index: 99 }))], async (values) => {
     await assert.rejects(loadRoomCatalog({ ...fixture, fetcher: async () => new Response(JSON.stringify(values)) }));
-  }
+  });
   await assert.rejects(loadRoomCatalog({ ...fixture, fetcher: async () => new Response('Not found', { status: 404 }) }));
   await assert.rejects(loadRoomCatalog({ ...fixture, adapter: { loadStats: async () => ({ generation: 'v1', eligibleSites: 0 }) } }));
 });

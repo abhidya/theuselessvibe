@@ -34,6 +34,9 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - run: npm ci
+      - run: python3 -m pip install -r requirements-dev.txt
+      - run: npm run lint
       - name: Test collector and browser catalog
         run: |
           python3 -m unittest discover -s tests -p 'test_*.py'
@@ -68,10 +71,14 @@ jobs:
         run: |
           python3 scripts/check_export.py site/data
           node scripts/check_browser_catalog.mjs site/data
+      - name: Precompute and verify the Pages bundle
+        run: |
+          npm run build -- site "$RUNNER_TEMP/pages"
+          node scripts/check_browser_catalog.mjs "$RUNNER_TEMP/pages/data"
       - name: Package website
         uses: actions/upload-pages-artifact@v4
         with:
-          path: site
+          path: ${{ runner.temp }}/pages
 
   deploy:
     needs: build

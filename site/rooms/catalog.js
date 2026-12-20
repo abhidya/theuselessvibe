@@ -8,7 +8,8 @@ export async function loadRoomCatalog({ adapter, fetcher = fetch, baseUrl = new 
   const generation = stats.generation;
   if (typeof generation !== 'string' || !EDITION_PATTERN.test(generation) || (edition && edition !== generation)) throw new Error(EDITION_CHANGED);
   if (!Number.isSafeInteger(stats.eligibleSites) || stats.eligibleSites < 1) throw new Error('No games are available in this catalog yet.');
-  const response = await fetcher(new URL(`${generation}/index.json`, baseUrl));
+  const key = stats.assetsVersion === 1 ? 'rooms.json' : 'index.json';
+  const response = await fetcher(new URL(`${generation}/${key}`, baseUrl));
   if (!response.ok) throw new Error('The room catalog could not load. Please try joining again.');
   const text = await response.text();
   if (text.length > 67_108_864) throw new Error('The room catalog is too large.');

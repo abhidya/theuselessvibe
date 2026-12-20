@@ -12,27 +12,28 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-from http.client import InvalidURL
 import html
-from html.parser import HTMLParser
 import json
 import math
 import os
-from pathlib import Path
 import re
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from typing import Any, Callable
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit, unquote
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from http.client import InvalidURL
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from game_metadata import VERSION as TAG_VERSION, classify, candidate_files, MAX_FILE_BYTES
-
+from game_metadata import MAX_FILE_BYTES, candidate_files, classify
+from game_metadata import VERSION as TAG_VERSION
 
 SCHEMA_VERSION = 1
 SEARCH_LIMIT = 1000
@@ -64,8 +65,8 @@ class HttpFailure(CollectorError):
         self.status = status
 
 
-def utc_iso(seconds: int | float | None = None) -> str:
-    dt = datetime.fromtimestamp(time.time() if seconds is None else seconds, timezone.utc)
+def utc_iso(seconds: float | None = None) -> str:
+    dt = datetime.fromtimestamp(time.time() if seconds is None else seconds, UTC)
     return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
@@ -73,7 +74,7 @@ def parse_time(value: str | None) -> float:
     if not value:
         return 0
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        return datetime.fromisoformat(value).timestamp()
     except (TypeError, ValueError):
         return 0
 
@@ -284,15 +285,14 @@ def candidate_urls(repo: dict, readme: str = "", *, include_default: bool = Fals
 # Evidence is recorded, not advertised as an automated playability test. These
 # cues supplement the exact phrase filters and allow short/alternative READMEs.
 GAME_TOPICS = {"browser-game", "html5-game", "javascript-game", "web-game", "godot-game", "js13k"}
-GAME_WORDS = re.compile(r"\b(?:games?|pacman|tetris|minesweeper|sokoban|solitaire|breakout|platformer|roguelike|shootemup)\b", re.I)
+GAME_WORDS = re.compile(r"\b(?:games?|pacman|tetris|minesweeper|sokoban|solitaire|breakout|platformer|roguelike|shootemup)\b", re.IGNORECASE)
 PLAY_CUES = ("playable at", "play here", "play now", "browser game", "html5 game", "press space", "press enter", "tap to play")
 
 
 def game_evidence(repo: dict, readme: str, page: str = "") -> list[dict]:
-    evidence = []
-    for topic in repo.get("topics") or []:
-        if isinstance(topic, str) and topic.casefold() in GAME_TOPICS:
-            evidence.append({"source": "topic", "value": topic.casefold()})
+    evidence = [{"source": "topic", "value": topic.casefold()}
+                for topic in repo.get("topics") or []
+                if isinstance(topic, str) and topic.casefold() in GAME_TOPICS]
     # Names/descriptions alone are hints; they still require an owned, reachable
     # HTML page. No canvas or 200 response alone is labelled a working game.
     for source, value in (("metadata", str(repo.get("name") or "") + " " + str(repo.get("description") or "")),
@@ -301,14 +301,12 @@ def game_evidence(repo: dict, readme: str, page: str = "") -> list[dict]:
         match = GAME_WORDS.search(normalized)
         if match:
             evidence.append({"source": source, "value": match.group(0)})
-        for cue in PLAY_CUES:
-            if cue in normalized:
-                evidence.append({"source": source, "value": cue})
+        evidence.extend({"source": source, "value": cue} for cue in PLAY_CUES if cue in normalized)
     return evidence
 
 
 class VisibleText(HTMLParser):
-    OMIT = {"script", "style", "head", "template", "noscript", "svg"}
+    OMIT = frozenset(("script", "style", "head", "template", "noscript", "svg"))
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -736,13 +734,13 @@ class Store:
             SUM(CASE WHEN m.version=? AND m.status='partial' THEN 1 ELSE 0 END)
             FROM repositories r LEFT JOIN game_metadata m ON r.id=m.repo_id WHERE r.site IS NOT NULL""",
             (TAG_VERSION,TAG_VERSION,TAG_VERSION)).fetchone()
-        return dict(pendingMetadataChecks=tag_counts[0] or 0, metadataCheckedSites=tag_counts[1] or 0,
-                    metadataPartialSites=tag_counts[2] or 0, discoveredRepositories=discovered, scannedRepositories=checked, eligibleSites=eligible,
-                    currentScanEligibleSites=current_eligible, carriedForwardSites=eligible-current_eligible,
-                    pendingRepositoryChecks=pending_checks, pendingAttributionChecks=pending_attr,
-                    pendingStarRefreshes=pending_stars, unavailableStarRefreshes=unavailable_stars,
-                    pendingScanStarRefreshes=pending_scan_stars,
-                    unavailableAttributionChecks=unavailable_attr, pendingPartitions=pending_parts, unresolvedPartitions=unresolved)
+        return {"pendingMetadataChecks": tag_counts[0] or 0, "metadataCheckedSites": tag_counts[1] or 0,
+                    "metadataPartialSites": tag_counts[2] or 0, "discoveredRepositories": discovered, "scannedRepositories": checked, "eligibleSites": eligible,
+                    "currentScanEligibleSites": current_eligible, "carriedForwardSites": eligible-current_eligible,
+                    "pendingRepositoryChecks": pending_checks, "pendingAttributionChecks": pending_attr,
+                    "pendingStarRefreshes": pending_stars, "unavailableStarRefreshes": unavailable_stars,
+                    "pendingScanStarRefreshes": pending_scan_stars,
+                    "unavailableAttributionChecks": unavailable_attr, "pendingPartitions": pending_parts, "unresolvedPartitions": unresolved}
 
     def finish_if_complete(self):
         counts = self.counts()
@@ -1084,7 +1082,7 @@ def step_metadata(store: Store, client: HttpClient) -> bool:
             try:
                 blob = client.github(prefix + "/git/blobs/" + sha)
                 if not isinstance(blob, dict):
-                    raise ValueError("Unexpected blob response")
+                    raise TypeError("Unexpected blob response")
                 if blob.get("encoding") != "base64" or not isinstance(blob.get("size"), int) or blob["size"] > MAX_FILE_BYTES:
                     raise ValueError("Non-text or oversized blob")
                 content = base64.b64decode(''.join(blob.get("content", "").split()),validate=True)
@@ -1095,7 +1093,7 @@ def step_metadata(store: Store, client: HttpClient) -> bool:
                 if digest != sha:
                     raise ValueError("Blob integrity mismatch")
                 snapshot["files"][path] = content.decode("utf-8")
-            except (ValueError, UnicodeError) as error:
+            except (ValueError, TypeError, UnicodeError):
                 warnings = [w for w in warnings if w not in ("unreadable-source:" + path, "missing-source:" + path)]
                 warnings.append("unreadable-source:" + path)
             except HttpFailure as error:

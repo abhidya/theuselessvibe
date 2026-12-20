@@ -4,33 +4,36 @@ Run with playwright==1.65.0 and its Chromium/WebKit browsers installed.
 The real Bootstrap CDN stylesheet must load; do not replace it with fake CSS.
 """
 import functools
+import itertools
 import json
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import threading
 import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright, expect
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'ui-artifacts'
 DATE = '2026-11-07T00:00:00Z'
-SITES = [dict(id=str(n), repo=f'fixture/game-{n}', name=f'Test game {n}' + (' with a deliberately long name' if n == 1 else ''),
-              description='Synthetic UI test fixture, not a published catalog entry.',
-              url=f'https://fixture.github.io/game-{n}/', repoUrl=f'https://github.com/fixture/game-{n}',
-              stars=[120, 2, None][n - 1], starsCheckedAt=DATE if n < 3 else None,
-              license='MIT', createdAt=DATE, updatedAt=DATE, checkedAt=DATE,
-              agents=[], signals=[], agentEvidence=[], attributionStatus='checked') for n in range(1, 4)]
+SITES = [{'id': str(n), 'repo': f'fixture/game-{n}', 'name': f'Test game {n}' + (' with a deliberately long name' if n == 1 else ''),
+              'description': 'Synthetic UI test fixture, not a published catalog entry.',
+              'url': f'https://fixture.github.io/game-{n}/', 'repoUrl': f'https://github.com/fixture/game-{n}',
+              'stars': [120, 2, None][n - 1], 'starsCheckedAt': DATE if n < 3 else None,
+              'license': 'MIT', 'createdAt': DATE, 'updatedAt': DATE, 'checkedAt': DATE,
+              'agents': [], 'signals': [], 'agentEvidence': [], 'attributionStatus': 'checked'} for n in range(1, 4)]
 SITES[0]['metadata'] = {'schemaVersion':1,'genres':['puzzle'],'modes':['solo'],'languages':['JavaScript']}
 SITES[1]['metadata'] = {'schemaVersion':1,'genres':['racing'],'modes':['online-multiplayer'],'languages':['TypeScript']}
-INDEX = [dict(index=i, id=s['id'], repo=s['repo'], name=s['name'], description=s['description'],
-              stars=s['stars'],starsCheckedAt=s['starsCheckedAt'],
-              agents=[], terms=[], pageTerms=[], readmeTerms=[],metadata=s.get('metadata'),
-              createdAt=s['createdAt'],updatedAt=s['updatedAt'],checkedAt=s['checkedAt']) for i, s in enumerate(SITES)]
-MANIFEST = dict(schemaVersion=1, generation='ui-test', query='fixture', searchUrl='https://github.com/search?q=game',
-                generatedAt=DATE, matchedRepositories=3, scannedRepositories=3, eligibleSites=3, complete=True,
-                shardSize=256, indexKey='ui-test/index.json', shards=[dict(key='ui-test/0000.json', count=3)],
-                agentCounts={}, termCounts={}, terms=[])
+INDEX = [{'index': i, 'id': s['id'], 'repo': s['repo'], 'name': s['name'], 'description': s['description'],
+              'stars': s['stars'],'starsCheckedAt': s['starsCheckedAt'],
+              'agents': [], 'terms': [], 'pageTerms': [], 'readmeTerms': [],'metadata': s.get('metadata'),
+              'createdAt': s['createdAt'],'updatedAt': s['updatedAt'],'checkedAt': s['checkedAt']} for i, s in enumerate(SITES)]
+MANIFEST = {'schemaVersion': 1, 'generation': 'ui-test', 'query': 'fixture', 'searchUrl': 'https://github.com/search?q=game',
+                'generatedAt': DATE, 'matchedRepositories': 3, 'scannedRepositories': 3, 'eligibleSites': 3, 'complete': True,
+                'shardSize': 256, 'indexKey': 'ui-test/index.json', 'shards': [{'key': 'ui-test/0000.json', 'count': 3}],
+                'agentCounts': {}, 'termCounts': {}, 'terms': []}
 FILES = {'manifest.json': MANIFEST, 'ui-test/index.json': INDEX, 'ui-test/0000.json': SITES}
 
 class Handler(SimpleHTTPRequestHandler):
@@ -115,7 +118,7 @@ def geometry(page, ids, frame_id):
         if loc.is_enabled():
             assert loc.evaluate('(el) => {const r=el.getBoundingClientRect();const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return el===top||el.contains(top)}'), f'{id} obscured'
         boxes.append(box)
-    for a, b in zip(boxes, boxes[1:]): assert a['x'] + a['width'] <= b['x'] + 1, (a, b)
+    for a, b in itertools.pairwise(boxes): assert a['x'] + a['width'] <= b['x'] + 1, (a, b)
     # Long titles must not widen the implicit grid track or hide header actions.
     shell = page.locator('.room-shell').bounding_box()
     assert shell and shell['width'] <= viewport['width'], ('Player wider than viewport', shell)
@@ -221,7 +224,7 @@ def exercise(browser, name, base, width, height):
     except Exception:
         try:
             page.screenshot(path=str(OUT / f'{tag}-failure.png'), full_page=True)
-        except Exception as screenshot_error:
+        except (AssertionError, PlaywrightError, OSError) as screenshot_error:
             print(f'Screenshot unavailable ({type(screenshot_error).__name__}); preserving original test failure.', flush=True)
         raise
     finally:

@@ -1,3 +1,4 @@
+import {createCatalog, parseHome} from './catalog.js';
 import {FILTER_FIELDS, metadataFilters, hasMetadataFilters} from './metadata.js';
 import { createTrail, safeEntry } from './trail.js';
 
@@ -124,14 +125,18 @@ async function loadMetadataFilters() {
   } catch { $('metadata-filter-status').textContent = 'Could not load tag options. Close and reopen Filters to retry.'; }
 }
 function playerVisible() { return $('game-player').open; }
+function selectionCount() {
+  return hasFilters() || state.generation ? state.total : state.stats?.eligibleSites ?? 0;
+}
 function updateControls() {
-  $('random-button').disabled = !state.adapter || !state.total || state.loading || state.busy;
+  const available = selectionCount();
+  $('random-button').disabled = !state.adapter || !available || state.busy;
   $('random-button').setAttribute('aria-busy', String(state.busy));
-  $('random-button-label').textContent = state.busy ? 'Choosing a game…' : state.loading ? 'Loading the collection…' :
-    state.total ? `${count.format(state.total)} ${hasFilters() ? 'matching ' : ''}links to explore.` : 'No matching games in this snapshot.';
+  $('random-button-label').textContent = state.busy ? 'Choosing a game…' : state.loading && !available ? 'Loading the collection…' :
+    available ? `${count.format(available)} ${hasFilters() ? 'matching ' : ''}links to explore.` : 'No matching games in this snapshot.';
   $('resume-button').hidden = !trail.current;
   $('player-previous').disabled = !trail.canPrevious;
-  $('player-next').disabled = state.busy || (!trail.canForward && (!state.adapter || !state.total || state.loading));
+  $('player-next').disabled = state.busy || (!trail.canForward && (!state.adapter || !available));
   $('player-history').disabled = !trail.entries.length;
   $('clear-filters').hidden = !hasFilters();
   const active = Object.values(state.tags).filter(v => v !== '').length;
@@ -152,7 +157,7 @@ function renderStats(stats) {
   const search = new URL(stats.searchUrl);
   if (search.protocol === 'https:' && search.hostname === 'github.com' && search.pathname === '/search') $('search-link').href = search.href;
 }
-async function loadPage(reset = false) {
+async function loadPage(reset = false, initialPage = null) {
   if (!state.adapter) return;
   const request = ++state.request;
   const offset = reset ? 0 : state.nextOffset;
@@ -165,9 +170,16 @@ async function loadPage(reset = false) {
   }
   $('load-status').textContent = ''; updateControls();
   try {
-    const result = await state.adapter.loadSites({ ...filters(), offset, limit: 12 });
+    const result = initialPage ?? await state.adapter.loadSites({ ...filters(), offset, limit: 12 });
     if (request !== state.request) return;
     if (state.generation && result.generation !== state.generation) { await loadPage(true); return; }
+    if (state.stats && state.stats.generation !== result.generation) {
+      const stats = await state.adapter.loadStats();
+      if (request !== state.request) return;
+      if (stats.generation !== result.generation) { await loadPage(true); return; }
+      renderStats(stats);
+      if ($('metadata-filters').open) void loadMetadataFilters();
+    }
     state.generation = result.generation; state.total = result.total; state.nextOffset = result.nextOffset;
     for (const site of result.sites) {
       if (!validSite(site) || state.seen.has(site.id)) continue;
@@ -259,16 +271,18 @@ function restoreNavigation(event) {
   if (site && validSite(site)) openPlayer(site); else showHome();
 }
 async function takeDetour() {
-  if (!state.adapter || state.busy || state.loading || !state.total) return;
+  if (!state.adapter || state.busy || !selectionCount()) return;
   state.busy = true; const request = ++state.selectionRequest; updateControls();
   $('random-status').textContent = '';
   try {
-    let result;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      result = await state.adapter.randomSite(filters());
-      if (request !== state.selectionRequest) return;
-      if (!trail.recentIds.has(result.site.id) || state.total === 1) break;
+    async function choose(remaining) {
+      const result = await state.adapter.randomSite(filters());
+      if (request !== state.selectionRequest || !remaining || selectionCount() === 1 ||
+          !trail.recentIds.has(result.site.id)) return result;
+      return choose(remaining - 1);
     }
+    const result = await choose(5);
+    if (request !== state.selectionRequest) return;
     if (!validSite(result?.site)) throw new Error('Invalid game');
     navigateToGame(result.site);
   } catch {
@@ -310,9 +324,16 @@ $('retry-button').addEventListener('click', () => void initialize());
 async function initialize() {
   state.loading = true; updateControls();
   try {
-    state.adapter = await import('./catalog.js');
-    const [stats] = await Promise.all([state.adapter.loadStats(), loadPage(true)]);
-    renderStats(stats);
+    let initialPage;
+    const data = $('catalog-data');
+    if (data?.textContent && !state.adapter) {
+      try { initialPage = parseHome(JSON.parse(data.textContent)); } catch { /* Fetch a clean manifest instead. */ }
+      data.remove();
+    }
+    state.adapter = createCatalog();
+    renderStats(initialPage?.stats ?? await state.adapter.loadStats());
+    updateControls();
+    await loadPage(true, hasFilters() ? null : initialPage);
   } catch { directoryMessage('The collection could not load.', 'Try again when a catalog is available.', true); }
   finally { state.loading = false; updateControls(); }
 }

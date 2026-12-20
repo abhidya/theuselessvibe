@@ -2,9 +2,10 @@
 """Check that the static catalog is internally consistent before deployment."""
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
-from datetime import datetime
+
 from export_catalog import popularity_key
 
 
@@ -47,7 +48,7 @@ def check(directory):
             assert index[position]["starsCheckedAt"] == site["starsCheckedAt"], "Filter index star timestamp mismatch"
             timestamp = site["starsCheckedAt"]
             assert timestamp is None or (isinstance(timestamp, str) and
-                datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo is not None), "Invalid star observation timestamp"
+                datetime.fromisoformat(timestamp).tzinfo is not None), "Invalid star observation timestamp"
             assert stars is not None or timestamp is None, "Unknown star count cannot have an observation timestamp"
     print(f"Catalog checked: {len(sites)} sites; collection complete={manifest['complete']}")
 

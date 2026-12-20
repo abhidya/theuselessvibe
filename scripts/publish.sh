@@ -21,7 +21,7 @@ if [ -d .git ]; then
   exit 1
 fi
 git init -b main
-git add README.md LICENSE package.json .gitignore .github config scripts site tests docs
+git add README.md LICENSE package.json package-lock.json eslint.config.js .stylelintrc.json requirements-dev.txt ruff.toml .gitignore .github config scripts site tests docs
 git commit -m 'Create The Useless Vibe [skip ci]'
 gh repo create "$repository" --public --source=. --remote=origin --push --description 'A random door into tiny GitHub Pages games, with phrase and agent attribution filters.'
 gh api --method POST "repos/$repository/pages" -f build_type=workflow >/dev/null

@@ -111,9 +111,8 @@ class ExportCatalogTests(unittest.TestCase):
                 raise OSError('Simulated disk failure')
             write(path, content)
 
-        with patch.object(exporter, '_atomic_write', side_effect=fail_index):
-            with self.assertRaises(OSError):
-                exporter.export_catalog([site(1)], metadata(), self.directory)
+        with patch.object(exporter, '_atomic_write', side_effect=fail_index), self.assertRaises(OSError):
+            exporter.export_catalog([site(1)], metadata(), self.directory)
         self.assertEqual(self.read('manifest.json'), original)
         self.assertTrue((self.directory / original['shards'][0]['key']).is_file())
 
@@ -161,7 +160,7 @@ class ExportCatalogTests(unittest.TestCase):
         ], metadata(), self.directory)
         index = self.read(manifest['indexKey'])
         details = self.read(manifest['shards'][0]['key'])
-        for summary, detail in zip(index, details):
+        for summary, detail in zip(index, details, strict=True):
             self.assertEqual(summary['stars'], detail['stars'])
             self.assertEqual(summary['starsCheckedAt'], detail['starsCheckedAt'])
         self.assertEqual(index[0]['starsCheckedAt'], '2026-11-06T01:00:00Z')

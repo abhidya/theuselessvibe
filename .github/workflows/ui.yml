@@ -1,7 +1,6 @@
 name: UI browser checks
 on:
   pull_request:
-    paths: ['site/**', 'tests/ui_smoke.py', 'tests/ui_navigation.py', '.github/workflows/ui.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,10 +12,17 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build -- site "$RUNNER_TEMP/pages"
       - name: Install browser test dependencies
         run: |
           python -m pip install --disable-pip-version-check playwright==1.65.0
           python -m playwright install --with-deps chromium webkit
+      - name: Verify startup and search in the Pages bundle
+        run: python tests/ui_bundle.py "$RUNNER_TEMP/pages"
       - name: Check real layouts and interactions with fixture games
         env:
           DEBUG: pw:browser

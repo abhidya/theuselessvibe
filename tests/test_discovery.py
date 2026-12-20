@@ -5,12 +5,25 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from collect import (Store, Budget, HttpClient, BudgetExpired, CollectorError,
-                     candidate_urls, request_url, owned_pages_url, game_evidence,
-                     load_config, search_queries, step_check, step_collection,
-                     is_excluded, export)
-from test_collector import CONFIG, FakeClient, repository, Response, Opener, result
+from collect import (
+    Budget,
+    BudgetExpired,
+    CollectorError,
+    HttpClient,
+    Store,
+    candidate_urls,
+    export,
+    is_excluded,
+    load_config,
+    owned_pages_url,
+    request_url,
+    search_queries,
+    step_check,
+    step_collection,
+)
+from test_collector import CONFIG, FakeClient, Opener, Response, repository, result
 
 
 class URLRegressionTests(unittest.TestCase):
@@ -55,8 +68,8 @@ class URLRegressionTests(unittest.TestCase):
         client.opener = Opener([Response(302, {'Location': 'https://other.github.io/game/'})])
         self.assertIsNone(client.page('https://alice1.github.io/game/', repository()))
         self.assertEqual(len(client.opener.calls), 1)
-        with patch.object(client, '_request', side_effect=BudgetExpired('pause')):
-            with self.assertRaises(BudgetExpired): client.page('https://alice1.github.io/game/', repository())
+        with patch.object(client, '_request', side_effect=BudgetExpired('pause')), self.assertRaises(BudgetExpired):
+            client.page('https://alice1.github.io/game/', repository())
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -96,7 +109,7 @@ class DiscoveryTests(unittest.TestCase):
             try:
                 store.start(CONFIG, now=1000)
                 with store.db: store.add_repository(repo, 0)
-                client = FakeClient(); client.readme = lambda _: readme
+                client = FakeClient(); client.readme = lambda _, readme=readme: readme
                 client.page = lambda url, _: (url, 'Welcome')
                 self.assertTrue(step_check(store, client, CONFIG))
                 self.assertEqual(len(store.sites()), 1)

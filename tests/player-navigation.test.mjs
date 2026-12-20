@@ -30,7 +30,7 @@ let imports = 0;
 
 // A deliberately small DOM/history double drives the complete production app
 // through its registered click/popstate handlers. This is not a layout test.
-async function application({ blockedStorage = false, disk = new Map(), navigation = null } = {}) {
+async function application({ embedded, requests = [], blockedStorage = false, disk = new Map(), navigation = null } = {}) {
   const elements = new Map();
   class Target {
     listeners = new Map();
@@ -56,6 +56,7 @@ async function application({ blockedStorage = false, disk = new Map(), navigatio
     get id() { return this._id; }
     set textContent(value) { this._text = String(value); this.children = []; }
     get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
+    remove() { elements.delete(this.id); }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this._text = ''; this.children = children; }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
@@ -67,6 +68,7 @@ async function application({ blockedStorage = false, disk = new Map(), navigatio
   }
   for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) new Element().id = id;
   const $ = id => elements.get(id);
+  if (embedded) $('catalog-data').textContent = JSON.stringify(embedded);
   const window = new Target();
   Object.defineProperty(window, 'localStorage', { get() {
     if (blockedStorage) throw new Error('Storage disabled');
@@ -94,6 +96,7 @@ async function application({ blockedStorage = false, disk = new Map(), navigatio
   };
   const fetch = async href => {
     const path = new URL(href).pathname;
+    requests.push(path);
     if (path.endsWith('/manifest.json')) return Response.json(MANIFEST);
     if (path.endsWith('/navigation-test/index.json')) return Response.json(SITES.map((site, index) => ({
       index, id: site.id, repo: site.repo, name: site.name, description: site.description,
@@ -106,9 +109,13 @@ async function application({ blockedStorage = false, disk = new Map(), navigatio
     Object.defineProperty(globalThis, name, {configurable: true, writable: true, value});
   }
   await import(`../site/app.js?navigation-test=${++imports}`);
-  for (let attempt = 0; attempt < 100 && $('site-grid').children.length !== SITES.length; attempt++) {
-    await new Promise(resolve => setImmediate(resolve));
-  }
+  await new Promise(resolve => {
+    function check(remaining) {
+      if (!remaining || $('site-grid').children.length === SITES.length) resolve();
+      else setImmediate(check, remaining - 1);
+    }
+    check(100);
+  });
   assert.equal($('site-grid').children.length, SITES.length, 'Production app initialized its catalog');
   const descendants = element => [element, ...element.children.flatMap(descendants)];
   return {
@@ -221,4 +228,22 @@ test('legacy browser states still use the trail and invalid cursors fall back to
     app.window.dispatch('popstate', {state: app.history.state});
     app.expectGame('A');
   }
+});
+
+test('embedded cards and Play random initialize without any catalog requests', async () => {
+  const requests = [];
+  const sites = [SITES[1], SITES[0], SITES[2], SITES[3]];
+  const app = await application({embedded: {stats: MANIFEST, sites}, requests});
+  assert.deepEqual(requests, []);
+  assert.equal(app.$('random-button').disabled, false);
+  assert.equal(app.$('site-grid').children.length, 4);
+  assert.equal(app.$('catalog-data'), undefined);
+});
+
+test('damaged or unsafe inline data falls back to a validated catalog', async () => {
+  const requests = [];
+  const sites = SITES.map(s => ({...s, url: 'https://unrelated.example/'}));
+  const app = await application({embedded: {stats: MANIFEST, sites}, requests});
+  assert(requests[0].endsWith('/manifest.json'));
+  assert.equal(app.$('site-grid').children.length, 4);
 });

@@ -2,18 +2,34 @@
 
 import io
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from collect import (Budget, BudgetExpired, CollectorError, HttpClient, HttpFailure, ResponseTooLarge,
-                     Store, candidate_urls, detect_signals, exclusion_url, is_excluded,
-                     load_config, manifest_metadata, owned_pages_url, partition_query,
-                     search_queries, split_range, step_attribution, step_check,
-                     step_partition, step_repository_refresh, utc_iso, visible_text)
-
+from collect import (
+    Budget,
+    BudgetExpired,
+    CollectorError,
+    HttpClient,
+    HttpFailure,
+    ResponseTooLarge,
+    Store,
+    candidate_urls,
+    detect_signals,
+    is_excluded,
+    load_config,
+    manifest_metadata,
+    owned_pages_url,
+    search_queries,
+    split_range,
+    step_attribution,
+    step_check,
+    step_partition,
+    step_repository_refresh,
+    visible_text,
+)
 
 CONFIG = {
     "baseQuery": '"github.io" in:readme stars:<2 license:mit',
@@ -183,7 +199,7 @@ class CollectorTest(unittest.TestCase):
                     store.add_repository(repository(2), 0)
                 client = FakeClient()
                 original = client.readme
-                def readme(repo):
+                def readme(repo, failure=failure, original=original):
                     if repo["id"] == 1:
                         raise failure
                     return original(repo)
@@ -229,7 +245,7 @@ class CollectorTest(unittest.TestCase):
         client = FakeClient()
         for failure in (HttpFailure(401), HttpFailure(403), HttpFailure(429),
                         HttpFailure(503), BudgetExpired("pause"), CollectorError("network unavailable")):
-            def readme(_):
+            def readme(_, failure=failure):
                 raise failure
             client.readme = readme
             with self.assertRaises(type(failure)):

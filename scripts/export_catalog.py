@@ -14,6 +14,7 @@ import shutil
 from collections import Counter
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
 from game_metadata import FIELDS
 
 SHARD_SIZE = 256
@@ -75,13 +76,13 @@ def export_catalog(sites: list[dict], metadata: dict, output_dir: Path) -> dict:
         raise ValueError("Catalog site IDs must be unique")
     for site in ordered:
         if not isinstance(site.get("id"), str):
-            raise ValueError("Catalog site IDs must be strings")
+            raise TypeError("Catalog site IDs must be strings")
     index = []
     agent_counts: Counter = Counter()
     term_counts: Counter = Counter()
     for position, site in enumerate(ordered):
-        agents = sorted(set(str(agent).lower() for agent in site.get("agents", [])))
-        terms = sorted(set(str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term")))
+        agents = sorted({str(agent).lower() for agent in site.get("agents", [])})
+        terms = sorted({str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term")})
         agent_counts.update(agents)
         term_counts.update(terms)
         index.append({
@@ -97,8 +98,8 @@ def export_catalog(sites: list[dict], metadata: dict, output_dir: Path) -> dict:
             "createdAt": site.get("createdAt"), "updatedAt": site.get("updatedAt"), "checkedAt": site.get("checkedAt"),
             "stars": site["stars"], "starsCheckedAt": site["starsCheckedAt"],
             "terms": terms,
-            "pageTerms": sorted(set(str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term") and signal.get("source") == "page")),
-            "readmeTerms": sorted(set(str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term") and signal.get("source") == "readme")),
+            "pageTerms": sorted({str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term") and signal.get("source") == "page"}),
+            "readmeTerms": sorted({str(signal["term"]).lower() for signal in site.get("signals", []) if signal.get("term") and signal.get("source") == "readme"}),
         })
     # Include metadata so a refreshed, unchanged dataset still has a coherent
     # generation with its new collection timestamp and coverage information.

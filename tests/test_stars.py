@@ -1,14 +1,22 @@
 """Graduating games retain admission; popularity is observed, never invented."""
-from pathlib import Path
 import sqlite3
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from collect import (BudgetExpired, CollectorError, HttpFailure, ResponseTooLarge, Store,
-                     step_check, step_collection, step_repository_refresh)
+from collect import (
+    BudgetExpired,
+    CollectorError,
+    HttpFailure,
+    ResponseTooLarge,
+    Store,
+    step_check,
+    step_collection,
+    step_repository_refresh,
+)
 from test_collector import CONFIG, FakeClient, repository
 
 

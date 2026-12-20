@@ -19,7 +19,7 @@ A room is scoped to a catalog edition. Sharing pins the existing edition identif
 
 ## Interface and boundaries
 
-`site/room.html` is a separate room player linked from the collection header. The existing solo discovery flow and collector are unchanged. The room page uses pinned Bootstrap 5.3.8 CSS from jsDelivr, with the official subresource-integrity hash, plus a small layout stylesheet. Native dialogs provide the room settings, history and secondary game actions. The three navigation buttons occupy a separate bottom row; no permanent help banner covers the game.
+`site/room.html` is a separate room player linked from the collection header. The existing solo discovery flow and collector are unchanged. The room page uses pinned Bootstrap 5.3.8 CSS from the local Pages bundle in production and jsDelivr in the source preview, with the same subresource-integrity hash, plus a small layout stylesheet. Native dialogs provide the room settings, history and secondary game actions. The three navigation buttons occupy a separate bottom row; no permanent help banner covers the game.
 
 Room data and links are public, not private authenticated rooms. The code selects an ordering; it is not an access credential. External games stay sandboxed, without top-level navigation permissions. Same-origin games additionally omit `allow-same-origin`. Star on GitHub is visible in the player header and opens the repository in a new tab; sign in if needed, then click GitHub’s Star button. Open directly and Report/removal remain in More. Nothing is starred or reported automatically.
 
@@ -34,7 +34,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 
 The room tests cover deterministic ordering (including an independently checked SHA-256 vector), multiple device sessions, wrapping, manual defaults, clock alignment and catch-up, stopping rotation, persistence, blocked storage, history limits, asynchronous races, sharing and catalog edition mismatches. The full Node and Python suites passed locally.
 
-Browser execution was attempted but blocked with `ERR_BLOCKED_BY_ADMINISTRATOR` on the local test page. No browser/device visual sign-off or live deployment verification is claimed. Bootstrap CDN loading and actual third-party game compatibility remain browser QA items.
+Room entry reads the generation’s compact `rooms.json` file when available. Legacy catalogs still use `index.json`. The same entry IDs and positions drive deterministic ordering and detail checks.
 
 Before merging, check 320px/390px phone widths and desktop: all three navigation buttons fit, menus open and close with focus restoration, two devices on a shared link see the same sequence, and auto-rotation remains off until selected. Only enable it deliberately when testing minute-boundary behavior.
 

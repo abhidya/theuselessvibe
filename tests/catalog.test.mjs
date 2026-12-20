@@ -1,10 +1,12 @@
+import {forEachSequential} from '../scripts/for-each.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, rm, writeFile, readFile, copyFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import { createCatalog, CatalogError, uniformRandomIndex } from '../site/catalog.js';
 import {loadRoomCatalog} from '../site/rooms/catalog.js';
+import {build, prepareSearch} from '../scripts/build.mjs';
 import {checkBrowserCatalog} from '../scripts/check_browser_catalog.mjs';
 
 const DATE = '2026-11-06T00:00:00Z';
@@ -57,7 +59,7 @@ function fixture(sites = Array.from({ length: 260 }, (_, i) => site(i)), generat
 const rejectCatalog = (promise) => assert.rejects(promise, (error) => error instanceof CatalogError && error.code === 'CATALOG_UNAVAILABLE');
 
 test('existing owners ending in hyphens work across Browse, filters, random and rooms', async () => {
-  for (const owner of ['Kline-', 'a-', 'a'.repeat(38) + '-']) {
+  await forEachSequential(['Kline-', 'a-', 'a'.repeat(38) + '-'], async (owner) => {
     const repo = `${owner}/gamedb`;
     const url = `https://${owner.toLowerCase()}.github.io/gamedb/`;
     const data = fixture([site(0, {
@@ -71,32 +73,32 @@ test('existing owners ending in hyphens work across Browse, filters, random and 
     assert.equal((await adapter.randomSite({query: owner})).site.repo, repo);
     const room = await loadRoomCatalog({adapter, fetcher: data.options.fetcher, baseUrl: data.options.baseUrl});
     assert.equal((await room.siteFor(room.entries[0])).repo, repo);
-  }
+  });
 });
 
 test('owner validation still rejects malformed repository identifiers in index and details', async () => {
-  for (const owner of ['', '-alice', 'alice_name', 'alice.name', 'alice/name', 'alice@other', 'alice ', 'a'.repeat(40)]) {
-    for (const key of ['v1/index.json', 'v1/0000.json']) {
+  await forEachSequential(['', '-alice', 'alice_name', 'alice.name', 'alice/name', 'alice@other', 'alice ', 'a'.repeat(40)], async (owner) => {
+    await forEachSequential(['v1/index.json', 'v1/0000.json'], async (key) => {
       const data = fixture([site(0)]);
       data.files.get(key)[0].repo = `${owner}/gamedb`;
       await rejectCatalog(createCatalog(data.options).loadSites());
-    }
-  }
+    });
+  });
 });
 
 test('trailing-hyphen owners retain exact Pages origin and source repository checks', async () => {
   const repo = 'Kline-/gamedb';
   const valid = {repo, repoUrl: `https://github.com/${repo}`, url: 'https://kline-.github.io/gamedb/'};
-  for (const change of [
+  await forEachSequential([
     ...['https://kline.github.io/gamedb/', 'https://kline-.github.io.example/gamedb/',
       'https://kline-.github.io:443/gamedb/', 'https://user@kline-.github.io/gamedb/',
       'http://kline-.github.io/gamedb/'].map(url => ({url})),
     {repoUrl: 'https://github.com/Kline/gamedb'},
     {agentEvidence: [{agent: 'codex', kind: 'page', label: 'Invalid origin', url: 'https://kline-.github.io.example/gamedb/'}]},
-  ]) {
+  ], async (change) => {
     const data = fixture([site(0, {...valid, ...change})]);
     await rejectCatalog(createCatalog(data.options).loadSites());
-  }
+  });
 });
 
 test('Browse loads the full compact index and stats expose coverage without shard internals', async () => {
@@ -182,16 +184,16 @@ test('legacy missing star counts stay unknown and sort after known zeroes', asyn
 });
 
 test('malformed star counts and collection timestamps fail in both index and details', async () => {
-  for (const change of [
+  await forEachSequential([
     ...[-1, 1.5, '2', true, Number.MAX_SAFE_INTEGER + 1].map(stars => ({stars})),
     {starsCheckedAt: 'not a date'}, {starsCheckedAt: '2026-11-06'}, {starsCheckedAt: 42},
-  ]) {
-    for (const key of ['v1/index.json', 'v1/0000.json']) {
+  ], async (change) => {
+    await forEachSequential(['v1/index.json', 'v1/0000.json'], async (key) => {
       const data = fixture([site(0)]);
       Object.assign(data.files.get(key)[0], change);
       await rejectCatalog(createCatalog(data.options).loadSites());
-    }
-  }
+    });
+  });
 });
 
 test('room detail lookups use stable index positions regardless of Browse popularity', async () => {
@@ -199,7 +201,7 @@ test('room detail lookups use stable index positions regardless of Browse popula
   const adapter = createCatalog(data.options);
   assert.deepEqual((await adapter.loadSites()).sites.map(value => value.id), ['1', '2', '0']);
   const room = await loadRoomCatalog({adapter, fetcher: data.options.fetcher, baseUrl: data.options.baseUrl});
-  for (const entry of room.entries) assert.equal((await room.siteFor(entry)).id, entry.id);
+  await Array.fromAsync(room.entries, async (entry) => assert.equal((await room.siteFor(entry)).id, entry.id));
   assert.deepEqual(room.entries.map(entry => entry.index), [0, 1, 2]);
 });
 
@@ -280,9 +282,9 @@ test('an empty catalog reports zero honestly and random rejects without fetching
 test('invalid pagination and filter choices fail explicitly', async () => {
   const data = fixture();
   const api = createCatalog(data.options);
-  for (const options of [{ offset: -1 }, { offset: 1.5 }, { limit: 0 }, { limit: 51 }, { offset: '0' }]) {
+  await forEachSequential([{ offset: -1 }, { offset: 1.5 }, { limit: 0 }, { limit: 51 }, { offset: '0' }], async (options) => {
     await assert.rejects(api.loadSites(options), (error) => error.code === 'INVALID_PAGINATION');
-  }
+  });
   await assert.rejects(api.loadSites({ source: 'unknown' }), (error) => error.code === 'INVALID_FILTER');
   await assert.rejects(api.loadSites({ order: 'random' }), (error) => error.code === 'INVALID_ORDER');
 });
@@ -291,33 +293,33 @@ test('missing or malformed manifests fail without fabricating results', async ()
   const missing = fixture();
   missing.files.delete('manifest.json');
   await rejectCatalog(createCatalog(missing.options).loadStats());
-  for (const change of [
+  await forEachSequential([
     { eligibleSites: 999 }, { indexKey: 'https://attacker.example/index.json' },
     { shards: [{ key: '../private.json', count: 260 }] }, { searchUrl: 'https://%' },
-  ]) {
+  ], async (change) => {
     const data = fixture();
     Object.assign(data.files.get('manifest.json'), change);
     await rejectCatalog(createCatalog(data.options).loadStats());
-  }
+  });
 });
 
 test('outgoing game URLs reject lookalikes, credentials, explicit ports, HTTP and unrelated owners', async () => {
-  for (const url of [
+  await forEachSequential([
     'https://alice.github.io.evil.example/game/', 'https://alice.github.io:443/game/',
     'https://password@alice.github.io/game/', 'http://alice.github.io/game/',
     'https://bob.github.io/game/', 'https://alice.github.io\\@evil.example/',
-  ]) {
+  ], async (url) => {
     const data = fixture([site(0, { url })]);
     await rejectCatalog(createCatalog(data.options).loadSites());
-  }
+  });
 });
 
 test('index IDs are cross-checked against detail shards before returning Browse results', async () => {
-  for (const options of [{}, {agent: 'codex'}]) {
+  await forEachSequential([{}, {agent: 'codex'}], async (options) => {
     const data = fixture([site(0, {agents: ['codex']})]);
     data.files.get('v1/index.json')[0].id = 'different';
     await rejectCatalog(createCatalog(data.options).loadSites(options));
-  }
+  });
 });
 
 test('failed shard reads recover, and returned nested arrays cannot poison cached data', async () => {
@@ -415,7 +417,7 @@ test('a missing file in the unchanged generation fails without a retry loop', as
 test('the shard LRU retains at most eight detail files', async () => {
   const data = fixture(Array.from({ length: 256 * 9 }, (_, i) => site(i)));
   const api = createCatalog(data.options);
-  for (let index = 0; index < 9; index++) await api.loadSites({ offset: index * 256, limit: 1 });
+  await Array.fromAsync({length: 9}, (_, index) => api.loadSites({offset: index * 256, limit: 1}));
   await api.loadSites({ offset: 0, limit: 1 });
   assert.equal(data.calls.filter((key) => key === 'v1/0000.json').length, 2);
   assert.equal(data.calls.filter((key) => key === 'manifest.json').length, 1);
@@ -430,11 +432,11 @@ test('pre-publish check verifies globally ranked pages and index/detail star agr
   })));
   const directory = await mkdtemp(path.join(tmpdir(), 'vibe-stars-'));
   try {
-    for (const [key, value] of data.files) {
+    await forEachSequential(data.files, async ([key, value]) => {
       const filename = path.join(directory, key);
       await mkdir(path.dirname(filename), {recursive: true});
       await writeFile(filename, JSON.stringify(value));
-    }
+    });
     assert.equal((await checkBrowserCatalog(directory)).sites, 260);
     const index = data.files.get('v1/index.json');
     index[258].stars += 1;
@@ -445,4 +447,99 @@ test('pre-publish check verifies globally ranked pages and index/detail star agr
     await writeFile(path.join(directory, 'v1/index.json'), JSON.stringify(index));
     await assert.rejects(checkBrowserCatalog(directory), /Star-check timestamp mismatch for 258/);
   } finally { await rm(directory, {recursive: true, force: true}); }
+});
+
+test('ranked exports browse directly across shard boundaries without the search index', async () => {
+  const data = fixture();
+  data.files.get('manifest.json').sort = 'stars-desc';
+  data.files.delete('v1/index.json');
+  const api = createCatalog(data.options);
+  assert.deepEqual((await api.loadSites()).sites.map(s => s.id), Array.from({length: 12}, (_, i) => String(i)));
+  assert.deepEqual(data.calls, ['manifest.json', 'v1/0000.json']);
+  assert.deepEqual((await api.loadSites({offset: 255})).sites.map(s => s.id), ['255', '256', '257', '258', '259']);
+  assert.deepEqual(data.calls, ['manifest.json', 'v1/0000.json', 'v1/0001.json']);
+});
+
+test('distinct detail shards load concurrently with a four-request maximum, preserving order', async () => {
+  const data = fixture(Array.from({length: 8}, (_, i) => site(i)));
+  const manifest = data.files.get('manifest.json');
+  manifest.sort = 'stars-desc';
+  manifest.shards = Array.from({length: 8}, (_, i) => {
+    const key = 'v1/' + String(i).padStart(4, '0') + '.json';
+    data.files.set(key, [site(i)]);
+    return {key, count: 1};
+  });
+  let active = 0;
+  let peak = 0;
+  const api = createCatalog({...data.options, fetcher: async url => {
+    active++;
+    peak = Math.max(active, peak);
+    await new Promise(resolve => { setImmediate(resolve); });
+    active--;
+    return data.options.fetcher(url);
+  }});
+  assert.deepEqual((await api.loadSites()).sites.map(s => s.id), ['0','1','2','3','4','5','6','7']);
+  assert.equal(peak, 4);
+});
+
+test('precomputed facets, text, tag bitsets and dates match the legacy adapter across word boundaries', async () => {
+  const data = fixture(Array.from({length: 67}, (_, i) => site(i, {
+    name: i === 31 ? 'ＦＯＯ🎮' : 'Game ' + i,
+    agents: i % 2 ? ['codex'] : [],
+    metadata: {schemaVersion: 1, genres: i % 2 ? ['puzzle'] : [], languages: ['JavaScript'],
+      modes: ['online-multiplayer'], playerCount: {min: 2, max: 4}},
+    signals: [{term: 'Play Online', source: i % 3 ? 'page' : 'readme'}],
+  })));
+  const rows = data.files.get('v1/index.json');
+  for (const row of rows) row.updatedAt = DATE;
+  const original = createCatalog(data.options);
+  const originalFacets = await original.loadFacets();
+  const queries = [{genre: 'unknown'}, {mode: 'multiplayer', language: 'javascript', players: 4},
+    {genre: 'puzzle', players: 1}, {agent: 'codex', source: 'page'}, {source: 'readme', terms: ['no', 'PLAY ONLINE']},
+    {source: 'page', terms: ['no']}, {query: 'Foo🎮'}, {query: 'play GAME', offset: 30},
+    {updatedAfter: '2026-11-06'}, {updatedAfter: '2026-11-07'}, {genre: 'puzzle', offset: 15}];
+  const expected = await Promise.all(queries.map(options => original.loadSites(options)));
+  Object.assign(data.files.get('manifest.json'), {sort: 'stars-desc', assetsVersion: 1});
+  for (const [name, value] of Object.entries(prepareSearch(rows))) data.files.set('v1/' + name + '.json', value);
+  data.files.delete('v1/index.json');
+  data.calls.length = 0;
+  const api = createCatalog(data.options);
+  assert.equal(JSON.stringify(await api.loadFacets()), JSON.stringify(originalFacets));
+  assert.deepEqual(data.calls, ['manifest.json', 'v1/facets.json']);
+  assert.deepEqual(await Promise.all(queries.map(options => api.loadSites(options))), expected);
+  assert.equal((await api.randomSite({query: 'foo🎮'})).site.id, '31');
+  assert(!data.calls.includes('v1/index.json'));
+});
+
+test('build embeds safe JSON, preserves generation boundaries and serves Bootstrap locally', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'vibe-pages-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const input = path.join(root, 'source');
+  const output = path.join(root, 'bundle');
+  const generation = '1234567890abcdef1234';
+  const description = '</script><script>alert(1)</script> $& 🎮';
+  const data = fixture([site(0, {description}), site(1)], generation);
+  const manifest = data.files.get('manifest.json');
+  manifest.sort = 'stars-desc';
+  const key = generation + '/0001.json';
+  data.files.set(key, data.files.get(manifest.shards[0].key).splice(1));
+  manifest.shards[0].count = 1;
+  manifest.shards.push({key, count: 1});
+  await mkdir(path.join(input, 'data', generation), {recursive: true});
+  await Promise.all(Array.from(data.files, ([key, value]) =>
+    writeFile(path.join(input, 'data', key), JSON.stringify(value))));
+  await Promise.all(['index.html', 'room.html'].map(file =>
+    copyFile(new URL('../site/' + file, import.meta.url), path.join(input, file))));
+  await build(input, output);
+  const html = await readFile(path.join(output, 'index.html'), 'utf8');
+  assert(!html.includes('<script>alert(1)</script>'));
+  assert(html.includes('href="bootstrap.min.css"'));
+  const embedded = JSON.parse(html.match(/id="catalog-data">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(embedded.sites[0].description, description);
+  assert.deepEqual(embedded.sites.map(site => site.id), ['0','1']);
+  assert.deepEqual(embedded, JSON.parse(await readFile(path.join(output, 'data', generation, 'home.json'))));
+  assert.equal(embedded.stats.generation, generation);
+  assert(!Object.hasOwn(embedded.stats, 'shards'));
+  assert.deepEqual(JSON.parse(await readFile(path.join(input, 'data', 'manifest.json'))), manifest);
+  assert.equal((await checkBrowserCatalog(path.join(output, 'data'))).sites, 2);
 });

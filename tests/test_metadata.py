@@ -1,16 +1,24 @@
 """Metadata is evidence, not a runtime certification. Fixtures never enter the catalog."""
 import base64
-import copy
 import hashlib
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from game_metadata import classify, candidate_files, VERSION, MAX_FILES, MAX_FILE_BYTES
-from collect import Store, step_check, step_metadata, step_collection, BudgetExpired, HttpFailure, export, source_key
+from collect import (
+    BudgetExpired,
+    HttpFailure,
+    Store,
+    export,
+    step_check,
+    step_collection,
+    step_metadata,
+)
+from game_metadata import MAX_FILE_BYTES, MAX_FILES, VERSION, candidate_files, classify
 from test_collector import CONFIG, FakeClient, repository
 
 
@@ -110,8 +118,8 @@ class TagRulesTests(unittest.TestCase):
     def test_selected_files_are_bounded_owned_small_plain_files(self):
         blob=lambda p,**kw: dict(path=p,type='blob',mode='100644',size=50,sha='a'*40,**kw)
         tree=[blob('package.json'),blob('node_modules/game/package.json'),blob('examples/package.json'),
-              dict(path='project.godot',type='blob',mode='120000',size=50),
-              dict(path='big/package.json',type='blob',mode='100644',size=MAX_FILE_BYTES+1)]
+              {'path': 'project.godot','type': 'blob','mode': '120000','size': 50},
+              {'path': 'big/package.json','type': 'blob','mode': '100644','size': MAX_FILE_BYTES+1}]
         self.assertEqual([x['path'] for x in candidate_files(tree)], ['package.json'])
         many=[blob(f'game{i}/package.json') for i in range(20)]
         self.assertEqual(len(candidate_files(many)), MAX_FILES)
@@ -136,7 +144,7 @@ class SourceClient(FakeClient):
             return {'tree':[{'path':p,'type':'blob','mode':'100644','size':len(c.encode()),
                     'sha':hashlib.sha1(b'blob '+str(len(c.encode())).encode()+b'\0'+c.encode()).hexdigest()} for p,c in self.files.items()], 'truncated':False}
         content=self.blobs[path.rsplit('/',1)[-1]].encode()
-        return dict(encoding='base64',size=len(content),content=base64.b64encode(content).decode())
+        return {'encoding': 'base64','size': len(content),'content': base64.b64encode(content).decode()}
 
 
 class MetadataPipelineTests(unittest.TestCase):
@@ -242,10 +250,10 @@ class MetadataPipelineTests(unittest.TestCase):
                 github = client.github
                 package = client.files['package.json'].encode()
                 sha = hashlib.sha1(b'blob ' + str(len(package)).encode() + b'\0' + package).hexdigest()
-                def failed(path, params=None):
+                def failed(path, params=None, sha=sha, failure_kind=failure_kind, github=github):
                     if path.endswith('/git/blobs/' + sha):
                         if failure_kind == "unreadable":
-                            return dict(encoding='base64', size=1, content='eA==')
+                            return {'encoding': 'base64', 'size': 1, 'content': 'eA=='}
                         raise HttpFailure(404)
                     return github(path, params)
                 client.github = failed
