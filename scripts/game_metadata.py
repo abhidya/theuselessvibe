@@ -205,9 +205,11 @@ class PageInfo(HTMLParser):
         self.language = None
 
     def handle_starttag(self, tag, attrs):
-        if tag == "html":
-            value = dict(attrs).get("lang", "")
-            if re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", value):
+        if tag == "html" and self.language is None:
+            value = (dict(attrs).get("lang") or "").strip()
+            if len(value) <= 64 and re.fullmatch(
+                r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", value
+            ):
                 self.language = value.lower()
 
 

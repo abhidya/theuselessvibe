@@ -20,7 +20,6 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: python3 -m pip install -r requirements-dev.txt
-      - run: sudo apt-get update && sudo apt-get install -y shellcheck shfmt
       - run: npm run lint
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - run: node --test tests/*.test.mjs

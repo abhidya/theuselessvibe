@@ -483,10 +483,3 @@ export function createCatalog({
     },
   };
 }
-
-const catalog = createCatalog();
-export const loadStats = (...args) => catalog.loadStats(...args);
-export const loadSites = (...args) => catalog.loadSites(...args);
-export const randomSite = (...args) => catalog.randomSite(...args);
-
-export const loadFacets = (...args) => catalog.loadFacets(...args);

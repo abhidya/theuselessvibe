@@ -1,0 +1,401 @@
+"""Bounded HTTP client and time budget for GitHub API and Pages checks."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import time
+from collections.abc import Callable
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from http.client import InvalidURL
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+PAGE_SIZE = 100
+MAX_README_BYTES = 1024 * 1024
+MAX_PAGE_BYTES = 256 * 1024
+MAX_JSON_BYTES = 8 * 1024 * 1024
+USER_AGENT = "TheUselessVibeCatalog/1.0 (+https://github.com/abhidya/theuselessvibe)"
+
+
+class CollectorError(Exception):
+    """An actionable collection failure, without credentials in its message."""
+
+
+class ResponseTooLargeError(CollectorError):
+    """A single resource exceeds its configured acquisition budget."""
+
+
+class BudgetExpiredError(CollectorError):
+    """Pause safely; the next invocation resumes from the database."""
+
+
+class HttpError(CollectorError):
+    def __init__(self, status: int, message: str = "Remote HTTP request failed"):
+        super().__init__(f"{message} (HTTP {status})")
+        self.status = status
+
+
+def request_url(value: str) -> str:
+    """Encode an IRI for urllib without decoding escaped path separators.
+
+    Host/path ownership is checked separately before every network request.
+    See urllib.parse.quote; raw Unicode cannot be sent in an HTTP request line.
+    """
+    if (
+        not isinstance(value, str)
+        or any(ord(c) < 32 or ord(c) == 127 for c in value)
+        or "\\" in value
+    ):
+        raise ValueError("Invalid URL characters")
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
+        raise ValueError("Expected an HTTPS URL without credentials")
+    if parsed.port not in (None, 443):
+        raise ValueError("Unexpected port")
+    # Current allowed origins are ASCII GitHub hosts. Do not reinterpret a
+    # Unicode/lookalike hostname or silently drop malformed authority data.
+    parsed.netloc.encode("ascii")
+    path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
+    query = quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~")
+    return urlunsplit(("https", parsed.hostname, path, query, ""))
+
+
+def owned_pages_url(raw: str, repo: dict) -> str | None:
+    """Accept actual, explicit HTTPS URLs for this repository's own Pages path."""
+    if not isinstance(raw, str) or len(raw) > 4096:
+        return None
+    value = html.unescape(raw.strip())
+    if any(ord(char) < 32 or ord(char) == 127 for char in value) or "\\" in value:
+        return None
+    owner = str((repo.get("owner") or {}).get("login") or "")
+    name = str(repo.get("name") or "")
+    if not owner or not name:
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme.lower() != "https"
+            or parsed.hostname != f"{owner.lower()}.github.io"
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+        ):
+            return None
+        path = parsed.path or "/"
+        # Disallow encoded separators/traversal before doing ownership checks.
+        decoded = path
+        for _ in range(3):
+            next_decoded = unquote(decoded)
+            if next_decoded == decoded:
+                break
+            decoded = next_decoded
+        if "\\" in decoded or any(part in (".", "..") for part in decoded.split("/")):
+            return None
+        if re.search(r"%(?:2f|5c)", path, re.IGNORECASE):
+            return None
+        segments = [part for part in decoded.split("/") if part]
+        if name.casefold() == f"{owner}.github.io".casefold():
+            # A user-site README can list many other projects on the same host.
+            if segments and segments not in (["index.html"], ["index.htm"]):
+                return None
+        elif not segments or segments[0].casefold() != name.casefold():
+            return None
+        return request_url(
+            urlunsplit(("https", parsed.hostname, path, parsed.query, ""))
+        )
+    except (ValueError, UnicodeError):
+        return None
+
+
+class VisibleText(HTMLParser):
+    OMIT = frozenset(("script", "style", "head", "template", "noscript", "svg"))
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hidden_depth = 0
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.OMIT:
+            self.hidden_depth += 1
+
+    def handle_endtag(self, tag):
+        if tag in self.OMIT and self.hidden_depth:
+            self.hidden_depth -= 1
+
+    def handle_data(self, data):
+        if not self.hidden_depth:
+            self.parts.append(data)
+
+
+def visible_text(body: str) -> str:
+    parser = VisibleText()
+    parser.feed(body)
+    return " ".join(" ".join(parser.parts).split())
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+class Budget:
+    def __init__(self, seconds: float, *, clock=time.monotonic, sleep=time.sleep):
+        self.clock, self.sleep = clock, sleep
+        self.deadline = clock() + seconds
+
+    def check(self, minimum: float = 1) -> None:
+        if self.deadline - self.clock() < minimum:
+            raise BudgetExpiredError(
+                "Time budget reached; collection will resume next run"
+            )
+
+    def wait(self, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        self.check(seconds + 1)
+        until = self.clock() + seconds
+        while until > self.clock():
+            self.sleep(min(30, until - self.clock()))
+
+
+class HttpClient:
+    def __init__(self, budget: Budget, token: str | None = None, timeout: float = 20):
+        self.budget, self.token, self.timeout = budget, token, timeout
+        self.opener = build_opener(NoRedirect())
+        self.next_search = 0.0
+        self.not_before: dict[str, float] = {}
+
+    def _request(
+        self,
+        url: str,
+        *,
+        headers: dict,
+        allowed: Callable[[str], bool],
+        limit: int,
+        resource: str | None = None,
+    ) -> tuple[bytes, dict, str]:
+        for attempt in range(4):
+            self.budget.check(self.timeout + 1)
+            if resource:
+                self.budget.wait(self.not_before.get(resource, 0) - time.time())
+            if resource == "search":
+                self.budget.wait(self.next_search - time.monotonic())
+                self.next_search = time.monotonic() + (2.1 if self.token else 6.1)
+            target = url
+            try:
+                for _ in range(6):
+                    self.budget.check(self.timeout + 1)
+                    try:
+                        target = request_url(target)
+                    except (ValueError, UnicodeError) as error:
+                        raise HttpError(400, "Malformed URL") from error
+                    if not allowed(target):
+                        raise HttpError(
+                            400, "URL or redirect is outside the permitted host/path"
+                        )
+                    request = Request(target, headers=headers)
+                    try:
+                        response = self.opener.open(request, timeout=self.timeout)
+                    except HTTPError as error:
+                        response = error
+                    except (InvalidURL, UnicodeError, ValueError) as error:
+                        raise HttpError(400, "Malformed URL") from error
+                    with response:
+                        status = response.code
+                        response_headers = {
+                            key.lower(): value
+                            for key, value in response.headers.items()
+                        }
+                        if (
+                            resource
+                            and response_headers.get("x-ratelimit-remaining") == "0"
+                        ):
+                            self.not_before[resource] = (
+                                float(
+                                    response_headers.get(
+                                        "x-ratelimit-reset", time.time() + 60
+                                    )
+                                )
+                                + 1
+                            )
+                        if status in (301, 302, 303, 307, 308):
+                            location = response_headers.get("location")
+                            if not location:
+                                raise HttpError(status, "Redirect has no destination")
+                            target = urljoin(target, location)
+                            continue
+                        rate_message = ""
+                        if resource and status == 403:
+                            rate_message = (
+                                response.read(8192)
+                                .decode("utf-8", errors="replace")
+                                .lower()
+                            )
+                        if status == 429 or (
+                            resource
+                            and status == 403
+                            and (
+                                "retry-after" in response_headers
+                                or response_headers.get("x-ratelimit-remaining") == "0"
+                                or "rate limit" in rate_message
+                                or "abuse detection" in rate_message
+                            )
+                        ):
+                            delay = retry_delay(response_headers)
+                            if resource:
+                                self.not_before[resource] = time.time() + delay
+                            if attempt < 3:
+                                self.budget.wait(delay)
+                            break
+                        if status >= 500 and attempt < 3:
+                            self.budget.wait(2 ** (attempt + 1))
+                            break
+                        if not 200 <= status < 300:
+                            raise HttpError(status)
+                        chunks, received = [], 0
+                        read_chunk = getattr(response, "read1", response.read)
+                        while received <= limit:
+                            self.budget.check()
+                            chunk = read_chunk(min(16384, limit + 1 - received))
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                            received += len(chunk)
+                        body = b"".join(chunks)
+                        if len(body) > limit and resource:
+                            raise ResponseTooLargeError(
+                                "GitHub response exceeded the configured size limit"
+                            )
+                        return body[:limit], response_headers, target
+                else:
+                    raise HttpError(400, "Too many redirects")
+            except (URLError, TimeoutError, OSError) as error:
+                if attempt == 3:
+                    raise CollectorError(
+                        f"Network request failed ({type(error).__name__})"
+                    ) from None
+                self.budget.wait(2 ** (attempt + 1))
+        raise CollectorError(
+            "Remote request remained rate limited or unavailable after retries"
+        )
+
+    def github(
+        self, path: str, params: dict | None = None, *, raw: bool = False
+    ) -> Any:
+        resource = "search" if path.startswith("/search/") else "core"
+        url = "https://api.github.com" + path
+        if params:
+            url += "?" + urlencode(params)
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/vnd.github.raw+json"
+            if raw
+            else "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2026-03-10",
+        }
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+
+        def allowed(candidate):
+            parsed = urlsplit(candidate)
+            return (
+                parsed.scheme == "https"
+                and parsed.hostname == "api.github.com"
+                and parsed.username is None
+                and parsed.port in (None, 443)
+            )
+
+        body, _, _ = self._request(
+            url,
+            headers=headers,
+            allowed=allowed,
+            limit=MAX_README_BYTES if raw else MAX_JSON_BYTES,
+            resource=resource,
+        )
+        return body.decode("utf-8", errors="replace") if raw else json.loads(body)
+
+    def search(self, query: str, page: int) -> dict:
+        return self.github(
+            "/search/repositories",
+            {
+                "q": query,
+                "sort": "updated",
+                "order": "desc",
+                "per_page": PAGE_SIZE,
+                "page": page,
+            },
+        )
+
+    def readme(self, repo: dict) -> str:
+        path = "/repos/" + quote(repo["full_name"], safe="/") + "/readme"
+        try:
+            return self.github(path, raw=True)
+        except HttpError as error:
+            if error.status in (404, 410):
+                return ""
+            raise
+
+    def page(self, url: str, repo: dict) -> tuple[str, str] | None:
+        def allowed(candidate):
+            return owned_pages_url(candidate, repo) is not None
+
+        try:
+            body, headers, final_url = self._request(
+                url,
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml",
+                },
+                allowed=allowed,
+                limit=MAX_PAGE_BYTES,
+            )
+        except BudgetExpiredError:
+            raise
+        except CollectorError:
+            return None
+        mime = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if mime not in ("text/html", "application/xhtml+xml") or not body.strip():
+            return None
+        return owned_pages_url(final_url, repo), visible_text(
+            body.decode("utf-8", errors="replace")
+        )
+
+    def attribution(self, repo: dict) -> dict:
+        from attribution import detect_attribution
+
+        prefix = "/repos/" + quote(repo["full_name"], safe="/")
+        commits = self.github(prefix + "/commits", {"per_page": 30})
+        pulls = self.github(
+            prefix + "/issues",
+            {"state": "all", "sort": "created", "direction": "desc", "per_page": 100},
+        )
+        return detect_attribution(commits, pulls)
+
+
+def retry_delay(headers: dict) -> float:
+    retry = headers.get("retry-after")
+    if retry:
+        try:
+            return max(1, float(retry))
+        except ValueError:
+            try:
+                return max(1, parsedate_to_datetime(retry).timestamp() - time.time())
+            except (ValueError, TypeError):
+                pass
+    if headers.get("x-ratelimit-remaining") == "0":
+        try:
+            return max(1, float(headers["x-ratelimit-reset"]) - time.time() + 1)
+        except (KeyError, ValueError):
+            pass
+    return 60

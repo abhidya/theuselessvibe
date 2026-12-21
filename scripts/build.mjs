@@ -79,8 +79,8 @@ export async function build(source, destination) {
   const assets = prepareSearch(index);
   // Queries scoped to the default list should never need the full text index.
   assets.featured = prepareSearch(defaultIndices.map(i => index[i]));
-  assets.home = {stats: {generation, eligibleSites, generatedAt, complete, searchUrl, defaultCount: defaultIndices.length}, sites: cards};
-  parseHome(assets.home);
+  const home = {stats: {generation, eligibleSites, generatedAt, complete, searchUrl, defaultCount: defaultIndices.length}, sites: cards};
+  parseHome(home);
   if (index.length !== eligibleSites || cards.some((site, i) => site.id !== index[first[i]].id)) throw Error('Inconsistent home page');
   assets.rooms = index.map(({id, index, repo, name}) => ({id, index, repo, name}));
   const dir = join(destination, 'data', generation);
@@ -90,7 +90,7 @@ export async function build(source, destination) {
   await writeFile(join(destination, 'data/manifest.json'), JSON.stringify(manifest));
   const bootstrap = 'bootstrap.min.css';
   await cp('node_modules/bootstrap/dist/css/' + bootstrap, join(destination, bootstrap));
-  const payload = JSON.stringify(assets.home).replaceAll('<', '\\u003c');
+  const payload = JSON.stringify(home).replaceAll('<', '\\u003c');
   await Promise.all(['index.html', 'room.html'].map(async name => {
     let html = await readFile(join(source, name), 'utf8');
     html = html.replace('https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css', bootstrap);

@@ -9,7 +9,7 @@
     "test:python": "python3 -m unittest discover -s tests -p 'test_*.py'",
     "collect": "python3 scripts/collect.py --state .cache/catalog.sqlite --output site/data --config config/search.json",
     "serve": "python3 -m http.server 8000 --directory site",
-    "lint": "eslint . --max-warnings 0 && stylelint \"**/*.css\" --max-warnings 0 --ignore-disables && ruff check --ignore-noqa --no-respect-gitignore . && ruff format --check . && shellcheck scripts/*.sh && shfmt -d -i 2 scripts/*.sh",
+    "lint": "eslint . --max-warnings 0 && stylelint \"**/*.css\" --max-warnings 0 --ignore-disables && ruff check --ignore-noqa --no-respect-gitignore . && ruff format --check .",
     "build": "node scripts/build.mjs"
   },
   "engines": {

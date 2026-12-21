@@ -26,6 +26,24 @@ test('room hashing has a known stable vector, not Math.random or a device-time s
   assert.deepEqual(order, ["7", "8", "6", "2", "11", "5", "9", "10", "4", "0", "1", "3"]);
 });
 
+test('roomOrder caches permutation in session storage per code and edition and ignores broken storage', async () => {
+  const cache = storage();
+  let digests = 0;
+  const subtle = { digest: (...args) => { digests++; return globalThis.crypto.subtle.digest(...args); } };
+  const first = await roomOrder('PIZZA', entries, subtle, { edition: 'v1', storage: cache });
+  assert.equal(digests, entries.length);
+  const second = await roomOrder(' pizza ', entries, subtle, { edition: 'v1', storage: cache });
+  assert.equal(digests, entries.length);
+  assert.deepEqual(second.map(x => x.id), first.map(x => x.id));
+  assert(cache.getItem('room-order-v1:PIZZA:v1'));
+  const broken = { getItem() { throw Error('blocked'); }, setItem() { throw Error('quota'); } };
+  const fallback = await roomOrder('PIZZA', entries, subtle, { edition: 'v1', storage: broken });
+  assert.deepEqual(fallback.map(x => x.id), first.map(x => x.id));
+  assert.equal(digests, entries.length * 2);
+  const dupes = [{ ...entries[0] }, ...entries.slice(0, -1)];
+  await assert.rejects(roomOrder('PIZZA', dupes, subtle, { edition: 'v1', storage: cache }), /duplicate/);
+});
+
 test('room codes and modulo validate input and wrap in both directions', () => {
   assert.equal(normalizeCode(' pizza-1 '), 'PIZZA-1');
   for (const code of ['', 'some room', '<script>', 'X'.repeat(25), '-NO']) assert.throws(() => normalizeCode(code));

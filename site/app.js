@@ -6,7 +6,7 @@ const $ = id => document.getElementById(id);
 const PROJECT = 'https://github.com/abhidya/theuselessvibe';
 const state = {
   minCommits: '1000', starBand: 'low',
-  adapter: null, stats: null, query: '', tags: metadataFilters(), facetsGeneration: null, loading: false, busy: false,
+  adapter: null, stats: null, query: '', tags: metadataFilters(), loading: false, busy: false,
   request: 0, selectionRequest: 0, nextOffset: null, generation: null,
   total: 0, shown: 0, seen: new Set(), site: null,
 };
@@ -130,7 +130,6 @@ async function loadMetadataFilters() {
       if (saved && ![...select.options].some(o => o.value === saved)) select.append(new Option(`${saved} (0)`, saved));
       select.value = saved;
     }
-    state.facetsGeneration = result.generation;
     $('metadata-filter-status').textContent = 'Filters apply to Browse and Play random. Counts describe this catalog snapshot.';
   } catch { $('metadata-filter-status').textContent = 'Could not load tag options. Close and reopen Filters to retry.'; }
 }

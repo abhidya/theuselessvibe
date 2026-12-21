@@ -539,8 +539,10 @@ test('build embeds safe JSON, preserves generation boundaries and serves Bootstr
   assert.deepEqual(embedded.sites.map(site => site.id), ['0','1']);
   const published = JSON.parse(await readFile(path.join(output, 'data/manifest.json')));
   assert.notEqual(published.generation, generation);
-  assert.deepEqual(embedded, JSON.parse(await readFile(path.join(output, 'data', published.generation, 'home.json'))));
+  await assert.rejects(readFile(path.join(output, 'data', published.generation, 'home.json')), {code: 'ENOENT'});
   assert.equal(embedded.stats.generation, published.generation);
+  assert.equal(embedded.stats.eligibleSites, 2);
+  assert.equal(embedded.stats.defaultCount, 2);
   assert(!Object.hasOwn(embedded.stats, 'shards'));
   assert.deepEqual(JSON.parse(await readFile(path.join(input, 'data', 'manifest.json'))), manifest);
   assert.equal((await checkBrowserCatalog(path.join(output, 'data'))).sites, 2);
@@ -574,4 +576,54 @@ test('activity defaults, filters, pagination and random preserve the entire rank
   assert.deepEqual(await ids({}), ['0','1','2','3','4','5','6']);
   assert.deepEqual(await ids({order: 'index', offset: 6}), ['6']);
   assert(!data.calls.includes(manifest.indexKey));
+});
+
+test('search worker resets cache key on onerror and retries catalog generation on 404', async t => {
+  const {searchClient} = await import('../site/search-client.js');
+  const previousWorker = globalThis.Worker;
+  const events = [];
+  t.after(() => {
+    for (const worker of events) {
+      if (!worker.terminated) worker.onerror?.();
+    }
+    globalThis.Worker = previousWorker;
+  });
+  globalThis.Worker = class MockWorker {
+    constructor() {
+      this.id = events.length;
+      this.terminated = false;
+      events.push(this);
+    }
+    postMessage({id, base}) {
+      queueMicrotask(() => {
+        if (this.id === 0) {
+          this.onerror?.();
+        } else if (base.endsWith('/v1/')) {
+          this.onmessage?.({data: {id, error: '404'}});
+        } else {
+          this.onmessage?.({data: {id, positions: [0]}});
+        }
+      });
+    }
+    terminate() { this.terminated = true; }
+  };
+
+  const client = searchClient('https://example.org/project/data/v2/', 1, async () => ({}));
+  await assert.rejects(client({query: 'puzzle'}, {}), /Search worker failed/);
+  assert.equal(events[0].terminated, true);
+  assert.deepEqual(await client({query: 'puzzle'}, {}), [0]);
+  assert.equal(events.length, 2);
+
+  const v1 = fixture([site(0)], 'v1');
+  v1.files.get('manifest.json').assetsVersion = 1;
+  const v2 = fixture([site(42)], 'v2');
+  v2.files.get('manifest.json').assetsVersion = 1;
+  const api = createCatalog({...v1.options, now: () => 0});
+  await api.loadStats();
+  v1.files.clear();
+  for (const [key, value] of v2.files) v1.files.set(key, value);
+  const page = await api.loadSites({query: 'Game'});
+  assert.equal(page.generation, 'v2');
+  assert.deepEqual(page.sites.map(s => s.id), ['42']);
+  assert.equal(v1.calls.filter(key => key === 'manifest.json').length, 2);
 });

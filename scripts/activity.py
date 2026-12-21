@@ -13,6 +13,16 @@ SEED = Path(__file__).resolve().parents[1] / "config/activity.json"
 CACHE = Path(".cache/activity.json")
 
 
+def _parse_ts(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def observations(seed=SEED, cache=CACHE):
     source = json.loads(seed.read_text())
     result = {
@@ -21,7 +31,18 @@ def observations(seed=SEED, cache=CACHE):
         if pair
     }
     if cache.is_file():
-        result.update(json.loads(cache.read_text()))
+        for key, item in json.loads(cache.read_text()).items():
+            if not (isinstance(item, list) and len(item) in (3, 4)):
+                continue
+            observed = _parse_ts(item[3] if len(item) == 4 else item[0])
+            if observed is None:
+                continue
+            if key not in result:
+                result[key] = item
+                continue
+            seed_ts = _parse_ts(result[key][0])
+            if item[2] is not None and (seed_ts is None or observed >= seed_ts):
+                result[key] = item
     return result
 
 
