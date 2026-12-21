@@ -22,16 +22,16 @@ jobs:
           python -m pip install --disable-pip-version-check playwright==1.65.0
           python -m playwright install --with-deps chromium webkit
       - name: Verify startup and search in the Pages bundle
-        run: python tests/ui_bundle.py "$RUNNER_TEMP/pages"
+        run: python tests/e2e/test_ui_bundle.py "$RUNNER_TEMP/pages"
       - name: Check real layouts and interactions with fixture games
         env:
           DEBUG: pw:browser
-        run: python tests/ui_smoke.py
+        run: python tests/e2e/test_ui_smoke.py
       - name: Isolate WebKit navigation after a failed browser check
         if: failure()
         env:
           DEBUG: pw:browser
-        run: python tests/ui_navigation.py
+        run: python tests/e2e/test_ui_navigation.py
       - name: Save UI screenshots and test report
         if: always()
         uses: actions/upload-artifact@v7

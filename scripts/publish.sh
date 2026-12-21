@@ -3,8 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-command -v gh >/dev/null || { echo 'Install the GitHub CLI, then run gh auth login.' >&2; exit 1; }
-command -v git >/dev/null || { echo 'Git is required.' >&2; exit 1; }
+command -v gh >/dev/null || {
+  echo 'Install the GitHub CLI, then run gh auth login.' >&2
+  exit 1
+}
+command -v git >/dev/null || {
+  echo 'Git is required.' >&2
+  exit 1
+}
 gh auth status >/dev/null
 owner=$(gh api user --jq .login)
 repository="${1:-$owner/theuselessvibe}"

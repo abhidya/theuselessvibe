@@ -7,7 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isText} from '../site/text.js';
 import {parseMetadata} from '../site/metadata.js';
-import {checkBrowserCatalog} from '../scripts/check_browser_catalog.mjs';
+import {checkBrowserCatalog} from '../scripts/check-browser-catalog.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const evidence = (excerpt) => ({field: 'genres', value: 'puzzle', rule: 'readme', strength: 'declared',

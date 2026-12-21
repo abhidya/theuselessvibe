@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createCatalog, CatalogError, uniformRandomIndex } from '../site/catalog.js';
 import {loadRoomCatalog} from '../site/rooms/catalog.js';
 import {build, prepareSearch} from '../scripts/build.mjs';
-import {checkBrowserCatalog} from '../scripts/check_browser_catalog.mjs';
+import {checkBrowserCatalog} from '../scripts/check-browser-catalog.mjs';
 
 const DATE = '2026-11-06T00:00:00Z';
 function site(index, extra = {}) {

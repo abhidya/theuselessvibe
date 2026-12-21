@@ -229,7 +229,7 @@ test('room UI keeps three navigation buttons separate and auto-rotate unchecked 
   const page = readFileSync(new URL('../site/rooms/page.js', import.meta.url), 'utf8');
   for (const [, id] of page.matchAll(/\$\('([^']+)'\)/g)) assert.ok(html.includes(`id="${id}"`), id);
   assert.match(html, /bootstrap@5\.3\.8/);
-  assert.doesNotMatch(html.match(/<input id="auto-rotate"[^>]+>/)[0], /checked/);
+  assert.doesNotMatch(html.match(/<input\s+id="auto-rotate"[^>]+>/)[0], /checked/);
   const nav = html.match(/<nav class="room-nav[\s\S]*?<\/nav>/)[0];
   assert.equal((nav.match(/<button/g) || []).length, 3);
   assert.match(css, /repeat\(3, minmax\(0, 1fr\)\)/);

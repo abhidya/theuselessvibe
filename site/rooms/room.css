@@ -21,11 +21,14 @@ dialog .btn-close { min-width: 44px; min-height: 44px; padding: 0; background-po
 #room-code { text-transform: uppercase; min-width: 0; }
 #history-list button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 #history-list small { display: block; }
+
 /* Keep the title and navigation on the first row; the visible GitHub action
    gets its own row on phones rather than squeezing or covering the game. */
-@media (max-width: 600px) {
+@media (width <= 600px) {
   .room-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; }
   .room-star-link { grid-column: 1 / -1; grid-row: 2; justify-self: end; }
 }
-@media (max-width: 380px) { .room-nav button { font-size: .875rem; padding-inline: .25rem; } .room-header { gap: .25rem !important; } }
+
+@media (width <= 380px) { .room-nav button { font-size: .875rem; padding-inline: .25rem; } .room-header { gap: .25rem !important; } }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }

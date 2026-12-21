@@ -13,6 +13,7 @@ dialog.game-player { position: fixed; inset: 0; width: 100%; min-width: 0; max-w
 .game-player .room-shell { height: 100%; min-width: 0; width: 100%; max-width: 100%; overflow: hidden; }
 .game-player .room-header { background: #fafaf8; }
 .game-player .frame-host { min-width: 0; }
+
 /* A dialog's grid children must not expand to the iframe's intrinsic width on phones. */
 .game-player .game-stage, .game-player .frame-host, .game-player .frame-host iframe { min-width: 0; max-width: 100%; }
 .game-player .room-nav { min-width: 0; width: 100%; max-width: 100%; }
@@ -20,7 +21,8 @@ dialog.game-player { position: fixed; inset: 0; width: 100%; min-width: 0; max-w
 #player-history-list button { text-align: left; white-space: normal; overflow-wrap: anywhere; min-height: 48px; }
 #player-history-list small { display: block; }
 #player-history-list [aria-current="true"] { border-inline-start: 4px solid var(--bs-danger, #dc3545); }
-@media (max-width: 600px) {
+
+@media (width <= 600px) {
   .hero { padding-block: 2.5rem !important; }
   .player-sheet { position: fixed; inset: auto 0 0; width: 100%; max-height: 70dvh; margin: 0; border-radius: 16px 16px 0 0; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 }

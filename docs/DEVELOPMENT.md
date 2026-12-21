@@ -52,7 +52,7 @@ The pull request and publishing workflows run ESLint with the recommended JavaSc
 ```bash
 output=$(mktemp -d)
 npm run build -- site "$output"
-node scripts/check_browser_catalog.mjs "$output/data"
+node scripts/check-browser-catalog.mjs "$output/data"
 python3 -m http.server 8000 --directory "$output"
 ```
 
@@ -91,7 +91,7 @@ Reports open a prefilled issue in this repository; they do not automatically del
 ```bash
 python3 -m pip install playwright==1.65.0
 python3 -m playwright install --with-deps chromium webkit
-python3 tests/ui_smoke.py
+python3 tests/e2e/test_ui_smoke.py
 ```
 
 ## References
