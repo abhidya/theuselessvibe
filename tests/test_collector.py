@@ -10,11 +10,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from collect import (
     Budget,
-    BudgetExpired,
+    BudgetExpiredError,
     CollectorError,
     HttpClient,
-    HttpFailure,
-    ResponseTooLarge,
+    HttpError,
+    ResponseTooLargeError,
     Store,
     candidate_urls,
     detect_signals,
@@ -41,19 +41,30 @@ CONFIG = {
 
 def repository(identifier=1, **changes):
     return {
-        "id": identifier, "name": "game", "full_name": f"alice{identifier}/game",
-        "owner": {"login": f"alice{identifier}"}, "description": "A small game",
+        "id": identifier,
+        "name": "game",
+        "full_name": f"alice{identifier}/game",
+        "owner": {"login": f"alice{identifier}"},
+        "description": "A small game",
         "homepage": f"https://alice{identifier}.github.io/game/",
-        "stargazers_count": 1, "fork": False, "private": False,
-        "license": {"spdx_id": "MIT"}, "has_pages": True,
-        "created_at": "2020-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-        "pushed_at": "2026-01-01T00:00:00Z", **changes,
+        "stargazers_count": 1,
+        "fork": False,
+        "private": False,
+        "license": {"spdx_id": "MIT"},
+        "has_pages": True,
+        "created_at": "2020-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "pushed_at": "2026-01-01T00:00:00Z",
+        **changes,
     }
 
 
 def result(items, total=None, incomplete=False):
-    return {"items": items, "total_count": len(items) if total is None else total,
-            "incomplete_results": incomplete}
+    return {
+        "items": items,
+        "total_count": len(items) if total is None else total,
+        "incomplete_results": incomplete,
+    }
 
 
 class FakeClient:
@@ -70,7 +81,7 @@ class FakeClient:
 
     def readme(self, repo):
         self.readme_calls += 1
-        return f'Play online: {repo["homepage"]}'
+        return f"Play online: {repo['homepage']}"
 
     def page(self, url, repo):
         self.page_calls += 1
@@ -100,7 +111,9 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(left[0], low)
             self.assertEqual(right[1], high)
             self.assertEqual(left[1] + 1, right[0])
-            self.assertEqual((left[1]-left[0]+1)+(right[1]-right[0]+1), high-low+1)
+            self.assertEqual(
+                (left[1] - left[0] + 1) + (right[1] - right[0] + 1), high - low + 1
+            )
         with self.assertRaises(ValueError):
             split_range(4, 4)
 
@@ -113,7 +126,9 @@ class CollectorTest(unittest.TestCase):
         self.assertIn("created:1970-01-01T00:00:00Z..", client.requests[0][0])
 
     def test_incomplete_response_splits_even_below_1000(self):
-        step_partition(self.store, FakeClient([result([repository()], incomplete=True)]), CONFIG)
+        step_partition(
+            self.store, FakeClient([result([repository()], incomplete=True)]), CONFIG
+        )
         self.assertEqual(self.store.counts()["pendingPartitions"], 2)
         self.assertEqual(self.store.counts()["discoveredRepositories"], 0)
 
@@ -157,9 +172,15 @@ class CollectorTest(unittest.TestCase):
         step_partition(self.store, client, config)
         step_partition(self.store, client, config)
         self.assertEqual(self.store.counts()["discoveredRepositories"], 1)
-        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM query_matches").fetchone()[0], 2)
-        self.assertEqual(manifest_metadata(self.store, config)["matchedRepositories"], 1)
-        self.assertFalse(self.store.finish_if_complete())  # Still needs actual URL checks.
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM query_matches").fetchone()[0], 2
+        )
+        self.assertEqual(
+            manifest_metadata(self.store, config)["matchedRepositories"], 1
+        )
+        self.assertFalse(
+            self.store.finish_if_complete()
+        )  # Still needs actual URL checks.
 
     def test_reachable_site_stays_unknown_when_attribution_budget_expires(self):
         self.seed()
@@ -167,10 +188,12 @@ class CollectorTest(unittest.TestCase):
         step_check(self.store, client, CONFIG)
         self.assertEqual(len(self.store.sites()), 1)
         self.assertEqual(self.store.sites()[0]["attributionStatus"], "pending")
+
         def paused(repo):
-            raise BudgetExpired("resume")
+            raise BudgetExpiredError("resume")
+
         client.attribution = paused
-        with self.assertRaises(BudgetExpired):
+        with self.assertRaises(BudgetExpiredError):
             step_attribution(self.store, client)
         self.assertEqual(self.store.counts()["pendingAttributionChecks"], 1)
         self.assertFalse(self.store.finish_if_complete())
@@ -179,8 +202,10 @@ class CollectorTest(unittest.TestCase):
         self.seed()
         client = FakeClient()
         step_check(self.store, client, CONFIG)
+
         def forbidden(repo):
-            raise HttpFailure(403)
+            raise HttpError(403)
+
         client.attribution = forbidden
         step_attribution(self.store, client)
         site = self.store.sites()[0]
@@ -189,7 +214,11 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(self.store.counts()["unavailableAttributionChecks"], 1)
 
     def test_repository_readme_failure_does_not_block_later_checks(self):
-        for failure in (HttpFailure(451), HttpFailure(409), ResponseTooLarge("too large")):
+        for failure in (
+            HttpError(451),
+            HttpError(409),
+            ResponseTooLargeError("too large"),
+        ):
             with self.subTest(failure=type(failure).__name__):
                 store = Store(":memory:")
                 self.addCleanup(store.db.close)
@@ -199,10 +228,12 @@ class CollectorTest(unittest.TestCase):
                     store.add_repository(repository(2), 0)
                 client = FakeClient()
                 original = client.readme
+
                 def readme(repo, failure=failure, original=original):
                     if repo["id"] == 1:
                         raise failure
                     return original(repo)
+
                 client.readme = readme
                 self.assertTrue(step_check(store, client, CONFIG))
                 self.assertEqual(store.next_check()["id"], "2")
@@ -213,40 +244,61 @@ class CollectorTest(unittest.TestCase):
                 store.start(CONFIG, refresh=True, now=1001)
                 with store.db:
                     store.add_repository(repository(1), 0)
-                    store.db.execute("UPDATE repositories SET checked_at='2000-01-01T00:00:00Z' WHERE id='1'")
+                    store.db.execute(
+                        "UPDATE repositories SET checked_at='2000-01-01T00:00:00Z' "
+                        "WHERE id='1'"
+                    )
                 client.readme = original
                 self.assertTrue(step_check(store, client, CONFIG))
                 self.assertIn("1", [site["id"] for site in store.sites()])
 
     def test_readme_failure_preserves_previous_site_without_claiming_recheck(self):
-        self.seed(); client = FakeClient()
+        self.seed()
+        client = FakeClient()
         step_check(self.store, client, CONFIG)
         previous = self.store.sites()[0]
         self.store.start(CONFIG, refresh=True, now=1001)
         self.seed()
         with self.store.db:
-            self.store.db.execute("UPDATE repositories SET checked_at='2000-01-01T00:00:00Z'")
-        def unavailable(_): raise HttpFailure(409)
+            self.store.db.execute(
+                "UPDATE repositories SET checked_at='2000-01-01T00:00:00Z'"
+            )
+
+        def unavailable(_):
+            raise HttpError(409)
+
         client.readme = unavailable
         self.assertTrue(step_check(self.store, client, CONFIG))
         self.assertIsNone(self.store.next_check())
         current = self.store.sites()[0]
-        self.assertEqual({k: v for k, v in current.items() if k != 'starsCheckedAt'},
-                         {k: v for k, v in previous.items() if k != 'starsCheckedAt'})
-        self.assertEqual(self.store.counts()['currentScanEligibleSites'], 0)
-        self.assertEqual(self.store.counts()['carriedForwardSites'], 1)
+        self.assertEqual(
+            {k: v for k, v in current.items() if k != "starsCheckedAt"},
+            {k: v for k, v in previous.items() if k != "starsCheckedAt"},
+        )
+        self.assertEqual(self.store.counts()["currentScanEligibleSites"], 0)
+        self.assertEqual(self.store.counts()["carriedForwardSites"], 1)
         self.assertEqual(client.page_calls, 1)
         # Exclusions still take precedence over preservation.
-        self.store.apply_exclusions(dict(CONFIG, exclusions={'repositories':['alice1/game']}))
+        self.store.apply_exclusions(
+            dict(CONFIG, exclusions={"repositories": ["alice1/game"]})
+        )
         self.assertEqual(self.store.sites(), [])
 
     def test_readme_global_failures_still_pause_without_checkpointing(self):
         self.seed()
         client = FakeClient()
-        for failure in (HttpFailure(401), HttpFailure(403), HttpFailure(429),
-                        HttpFailure(503), BudgetExpired("pause"), CollectorError("network unavailable")):
+        for failure in (
+            HttpError(401),
+            HttpError(403),
+            HttpError(429),
+            HttpError(503),
+            BudgetExpiredError("pause"),
+            CollectorError("network unavailable"),
+        ):
+
             def readme(_, failure=failure):
                 raise failure
+
             client.readme = readme
             with self.assertRaises(type(failure)):
                 step_check(self.store, client, CONFIG)
@@ -267,12 +319,17 @@ class CollectorTest(unittest.TestCase):
         step_partition(self.store, FakeClient([result([])]), CONFIG)
         # Missing search results cannot distinguish growth from deletion.
         self.assertFalse(self.store.finish_if_complete())
-        def missing(*_): raise HttpFailure(404)
+
+        def missing(*_):
+            raise HttpError(404)
+
         client.github = missing
         step_repository_refresh(self.store, client, CONFIG)
         self.assertTrue(self.store.finish_if_complete())
         self.assertEqual(self.store.sites(), [])
-        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM repositories").fetchone()[0], 0)
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM repositories").fetchone()[0], 0
+        )
 
     def test_finished_scan_automatically_starts_next_collection(self):
         client = FakeClient([result([])])
@@ -293,7 +350,9 @@ class CollectorTest(unittest.TestCase):
         self.store.start(updated, now=1001)
         self.assertNotEqual(self.store.scan, old_scan)
         self.assertEqual(self.store.counts()["pendingPartitions"], 2)
-        self.assertEqual(manifest_metadata(self.store, updated)["terms"], ["WASD", "new game"])
+        self.assertEqual(
+            manifest_metadata(self.store, updated)["terms"], ["WASD", "new game"]
+        )
 
     def test_refresh_keeps_previous_catalog_until_replacement_finishes(self):
         self.seed()
@@ -353,7 +412,9 @@ class CollectorTest(unittest.TestCase):
         config = dict(CONFIG, exclusions={"urls": ["https://ALICE1.github.io/game"]})
         self.store.apply_exclusions(config)
         self.assertEqual(self.store.sites(), [])
-        self.assertTrue(is_excluded(repository(), "https://alice1.github.io/game/?v=2", config))
+        self.assertTrue(
+            is_excluded(repository(), "https://alice1.github.io/game/?v=2", config)
+        )
 
     def test_unknown_or_unreachable_pages_do_not_become_catalog_sites(self):
         self.seed()
@@ -366,34 +427,57 @@ class CollectorTest(unittest.TestCase):
 
 class URLAndSignalTests(unittest.TestCase):
     def test_existing_trailing_hyphen_owner_keeps_owned_pages_links(self):
-        repo = repository(name="gamedb", full_name="Kline-/gamedb", owner={"login": "Kline-"},
-                          homepage="https://Kline-.github.io/gamedb/")
+        repo = repository(
+            name="gamedb",
+            full_name="Kline-/gamedb",
+            owner={"login": "Kline-"},
+            homepage="https://Kline-.github.io/gamedb/",
+        )
         self.assertEqual(candidate_urls(repo), ["https://kline-.github.io/gamedb/"])
-        for bad in ("https://kline.github.io/gamedb/", "https://kline-.github.io.example/gamedb/",
-                    "https://kline-.github.io/another-game/"):
+        for bad in (
+            "https://kline.github.io/gamedb/",
+            "https://kline-.github.io.example/gamedb/",
+            "https://kline-.github.io/another-game/",
+        ):
             self.assertIsNone(owned_pages_url(bad, repo), bad)
 
     def test_only_owned_repo_pages_are_allowed(self):
         repo = repository()
-        self.assertEqual(owned_pages_url("https://ALICE1.github.io/game/#start", repo), "https://alice1.github.io/game/")
+        self.assertEqual(
+            owned_pages_url("https://ALICE1.github.io/game/#start", repo),
+            "https://alice1.github.io/game/",
+        )
         for bad in (
-            "http://alice1.github.io/game/", "https://evil.github.io/game/",
-            "https://alice1.github.io/another-game/", "https://alice1.github.io/game-copy/",
-            "https://alice1.github.io.evil.test/game/", "https://alice1.github.io@127.0.0.1/game/",
-            "https://alice1.github.io:444/game/", "https://alice1.github.io/game/../other/",
-            "https://alice1.github.io/game/%2e%2e/other/", "https://alice1.github.io/game/%252e%252e/other/",
-            "https://alice1.github.io/game%2fother/", "https://alice1.github.io\\@evil.test/game/",
-            "javascript:alert(1)", "file:///game/", "https://alice1.github.io/game/\n",
+            "http://alice1.github.io/game/",
+            "https://evil.github.io/game/",
+            "https://alice1.github.io/another-game/",
+            "https://alice1.github.io/game-copy/",
+            "https://alice1.github.io.evil.test/game/",
+            "https://alice1.github.io@127.0.0.1/game/",
+            "https://alice1.github.io:444/game/",
+            "https://alice1.github.io/game/../other/",
+            "https://alice1.github.io/game/%2e%2e/other/",
+            "https://alice1.github.io/game/%252e%252e/other/",
+            "https://alice1.github.io/game%2fother/",
+            "https://alice1.github.io\\@evil.test/game/",
+            "javascript:alert(1)",
+            "file:///game/",
+            "https://alice1.github.io/game/\n",
         ):
-            # Trailing whitespace is harmless around a pasted URL; embedded controls are not.
+            # Trailing whitespace is harmless; embedded controls are not.
             if bad.endswith("\n"):
                 bad = "https://alice1.github.io/ga\nme/"
             self.assertIsNone(owned_pages_url(bad, repo), bad)
 
     def test_user_site_does_not_claim_links_to_other_project_sites(self):
         repo = repository(name="alice1.github.io", full_name="alice1/alice1.github.io")
-        self.assertEqual(owned_pages_url("https://alice1.github.io/", repo), "https://alice1.github.io/")
-        self.assertIsNone(owned_pages_url("https://alice1.github.io/another-project/", repo))
+        self.assertEqual(
+            owned_pages_url("https://alice1.github.io/", repo),
+            "https://alice1.github.io/",
+        )
+        self.assertIsNone(
+            owned_pages_url("https://alice1.github.io/another-project/", repo)
+        )
 
     def test_markdown_links_are_extracted_without_guessing_pages_url(self):
         repo = repository(homepage=None)
@@ -402,19 +486,37 @@ class URLAndSignalTests(unittest.TestCase):
         self.assertEqual(candidate_urls(repo, "No demo is published"), [])
 
     def test_phrase_evidence_normalizes_whitespace_and_ignores_scripts(self):
-        page = visible_text("<head><title>WASD</title></head><script>new game</script><style>play online</style><p>Arrow\n keys</p>")
+        page = visible_text(
+            "<head><title>WASD</title></head><script>new game</script>"
+            "<style>play online</style><p>Arrow\n keys</p>"
+        )
         self.assertEqual(page, "Arrow keys")
-        signals = detect_signals(["play online", "arrow keys", "WASD", "new game"], "PLAY\n online; wasd123", page)
-        self.assertEqual(signals, [{"term": "play online", "source": "readme"}, {"term": "arrow keys", "source": "page"}])
+        signals = detect_signals(
+            ["play online", "arrow keys", "WASD", "new game"],
+            "PLAY\n online; wasd123",
+            page,
+        )
+        self.assertEqual(
+            signals,
+            [
+                {"term": "play online", "source": "readme"},
+                {"term": "arrow keys", "source": "page"},
+            ],
+        )
 
     def test_config_loads_separate_maintainer_exclusions(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "search.json"
             path.write_text(json.dumps(CONFIG), encoding="utf-8")
-            (path.parent / "exclusions.json").write_text('{"repositories":["alice1/game"],"urls":[]}', encoding="utf-8")
+            (path.parent / "exclusions.json").write_text(
+                '{"repositories":["alice1/game"],"urls":[]}', encoding="utf-8"
+            )
             config = load_config(path)
             self.assertTrue(is_excluded(repository(), None, config))
-            self.assertEqual(search_queries(config), ['"github.io" in:readme stars:<2 license:mit "play online"'])
+            self.assertEqual(
+                search_queries(config),
+                ['"github.io" in:readme stars:<2 license:mit "play online"'],
+            )
 
 
 class ResumptionTest(unittest.TestCase):
@@ -424,13 +526,21 @@ class ResumptionTest(unittest.TestCase):
             store = Store(path)
             store.start(CONFIG, now=1000)
             scan = store.scan
-            step_partition(store, FakeClient([result([repository(i) for i in range(1, 101)], 150)]), CONFIG)
+            step_partition(
+                store,
+                FakeClient([result([repository(i) for i in range(1, 101)], 150)]),
+                CONFIG,
+            )
             store.db.close()
             restored = Store(path)
             try:
                 restored.start(CONFIG)
                 self.assertEqual(restored.scan, scan)
-                step_partition(restored, FakeClient([result([repository(i) for i in range(101, 151)], 150)]), CONFIG)
+                step_partition(
+                    restored,
+                    FakeClient([result([repository(i) for i in range(101, 151)], 150)]),
+                    CONFIG,
+                )
                 self.assertEqual(restored.counts()["discoveredRepositories"], 150)
                 self.assertEqual(restored.counts()["pendingPartitions"], 0)
                 self.assertEqual(restored.counts()["pendingRepositoryChecks"], 150)
@@ -466,28 +576,43 @@ class Opener:
 class HTTPBoundaryTests(unittest.TestCase):
     def test_pages_redirect_cannot_escape_owned_path(self):
         client = HttpClient(Budget(60), timeout=1)
-        client.opener = Opener([Response(302, {"Location": "http://127.0.0.1/secrets"})])
+        client.opener = Opener(
+            [Response(302, {"Location": "http://127.0.0.1/secrets"})]
+        )
         self.assertIsNone(client.page("https://alice1.github.io/game/", repository()))
         self.assertEqual(len(client.opener.calls), 1)
 
     def test_github_token_is_not_forwarded_to_cross_host_redirect(self):
         client = HttpClient(Budget(60), token="test-only-token", timeout=1)
-        client.opener = Opener([Response(302, {"Location": "https://external.example/api"})])
-        with self.assertRaises(HttpFailure):
+        client.opener = Opener(
+            [Response(302, {"Location": "https://external.example/api"})]
+        )
+        with self.assertRaises(HttpError):
             client.github("/repos/alice1/game")
         self.assertEqual(len(client.opener.calls), 1)
 
     def test_secondary_rate_limit_without_retry_header_pauses_safely(self):
         client = HttpClient(Budget(5), timeout=1)
-        client.opener = Opener([Response(403, {}, b'{"message":"You have exceeded a secondary rate limit"}')])
-        with self.assertRaises(BudgetExpired):
+        client.opener = Opener(
+            [
+                Response(
+                    403, {}, b'{"message":"You have exceeded a secondary rate limit"}'
+                )
+            ]
+        )
+        with self.assertRaises(BudgetExpiredError):
             client.github("/repos/alice1/game/issues")
 
     def test_non_html_and_404_are_not_marked_reachable(self):
-        for response in (Response(200, {"Content-Type": "application/json"}, b'{}'), Response(404, {}, b'missing')):
+        for response in (
+            Response(200, {"Content-Type": "application/json"}, b"{}"),
+            Response(404, {}, b"missing"),
+        ):
             client = HttpClient(Budget(60), timeout=1)
             client.opener = Opener([response])
-            self.assertIsNone(client.page("https://alice1.github.io/game/", repository()))
+            self.assertIsNone(
+                client.page("https://alice1.github.io/game/", repository())
+            )
 
 
 if __name__ == "__main__":

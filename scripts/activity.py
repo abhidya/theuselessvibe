@@ -15,7 +15,11 @@ CACHE = Path(".cache/activity.json")
 
 def observations(seed=SEED, cache=CACHE):
     source = json.loads(seed.read_text())
-    result = {key: [source["checkedBy"], *pair] for key, pair in source["repositories"].items() if pair}
+    result = {
+        key: [source["checkedBy"], *pair]
+        for key, pair in source["repositories"].items()
+        if pair
+    }
     if cache.is_file():
         result.update(json.loads(cache.read_text()))
     return result
@@ -25,10 +29,17 @@ def query(repos):
     fields = []
     for i, row in enumerate(repos):
         owner, name = row["repo"].split("/")
-        fields.append(f'r{i}:repository(owner:{json.dumps(owner)},name:{json.dumps(name)})'
-                      '{databaseId isPrivate stargazerCount defaultBranchRef{target{...on Commit{history(first:0){totalCount}}}}}')
+        fields.append(
+            f"r{i}:repository(owner:{json.dumps(owner)},name:{json.dumps(name)})"
+            "{databaseId isPrivate stargazerCount defaultBranchRef"
+            "{target{...on Commit{history(first:0){totalCount}}}}}"
+        )
     response = subprocess.run(
-        ["gh", "api", "graphql", "--input", "-"], capture_output=True, text=True, timeout=35, check=False,
+        ["gh", "api", "graphql", "--input", "-"],
+        capture_output=True,
+        text=True,
+        timeout=35,
+        check=False,
         input=json.dumps({"query": "query {" + " ".join(fields) + "}"}),
     )
     # A missing public repository can return partial data alongside GraphQL errors.
@@ -38,7 +49,11 @@ def query(repos):
     result = {}
     for i, row in enumerate(repos):
         repo = data.get(f"r{i}")
-        if not repo or repo.get("isPrivate") is not False or str(repo.get("databaseId")) != row["id"]:
+        if (
+            not repo
+            or repo.get("isPrivate") is not False
+            or str(repo.get("databaseId")) != row["id"]
+        ):
             continue
         target = (repo.get("defaultBranchRef") or {}).get("target") or {}
         count = target.get("history", {}).get("totalCount")
@@ -55,7 +70,7 @@ def refresh(index, cache=CACHE):
 
     checked = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     for offset in range(0, min(len(pending), 480), 40):
-        batch = pending[offset:offset + 40]
+        batch = pending[offset : offset + 40]
         try:
             updates = query(batch)
         except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -84,7 +99,9 @@ def prepare(directory, values, destination):
         return json.loads(path.read_text())
 
     manifest = read(directory, "manifest.json")
-    sites = [site for shard in manifest["shards"] for site in read(directory, shard["key"])]
+    sites = [
+        site for shard in manifest["shards"] for site in read(directory, shard["key"])
+    ]
     ids = {site["id"] for site in sites}
     if len(ids) != manifest["eligibleSites"] or len(ids) != len(sites):
         raise ValueError("Incomplete input catalog")
@@ -101,7 +118,10 @@ def prepare(directory, values, destination):
     result = export_catalog(sites, manifest, destination, activity=True)
     if {entry["id"] for entry in read(destination, result["indexKey"])} != ids:
         raise ValueError("Ranked export changed the collected repository IDs")
-    print(f'Preserved {len(ids)} games, {len(result["defaultIndices"])} in the default view.')
+    print(
+        f"Preserved {len(ids)} games, "
+        f"{len(result['defaultIndices'])} in the default view."
+    )
 
 
 if __name__ == "__main__":
