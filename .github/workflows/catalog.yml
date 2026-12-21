@@ -36,7 +36,6 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: python3 -m pip install -r requirements-dev.txt
-      - run: sudo apt-get update && sudo apt-get install -y shellcheck shfmt
       - run: npm run lint
       - name: Test collector and browser catalog
         run: |

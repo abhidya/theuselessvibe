@@ -22,6 +22,7 @@ from collect import (
     load_config,
     manifest_metadata,
     owned_pages_url,
+    refresh_attribution_state,
     search_queries,
     split_range,
     step_attribution,
@@ -251,6 +252,40 @@ class CollectorTest(unittest.TestCase):
                 client.readme = original
                 self.assertTrue(step_check(store, client, CONFIG))
                 self.assertIn("1", [site["id"] for site in store.sites()])
+
+    def test_refresh_attribution_state_preserves_prior_verified_attribution(self):
+        self.seed()
+        client = FakeClient()
+        step_check(self.store, client, CONFIG)
+        prior = {
+            "agents": ["codex"],
+            "agentEvidence": [
+                {
+                    "agent": "codex",
+                    "source": "commit",
+                    "url": "https://github.com/alice1/game/commit/a",
+                }
+            ],
+        }
+        client.attribution = lambda repo: prior
+        step_attribution(self.store, client)
+        before = self.store.db.execute(
+            "SELECT attribution, attribution_checked_at FROM repositories WHERE id='1'"
+        ).fetchone()
+        self.assertIsNotNone(before["attribution_checked_at"])
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE repositories SET attribution_checked_at='2000-01-01T00:00:00Z' "
+                "WHERE id='1'"
+            )
+        refresh_attribution_state(self.store, "1", CONFIG)
+        after = self.store.db.execute(
+            "SELECT attribution_status, attribution, attribution_checked_at "
+            "FROM repositories WHERE id='1'"
+        ).fetchone()
+        self.assertEqual(after["attribution_status"], "pending")
+        self.assertEqual(json.loads(after["attribution"]), prior)
+        self.assertEqual(after["attribution_checked_at"], "2000-01-01T00:00:00Z")
 
     def test_readme_failure_preserves_previous_site_without_claiming_recheck(self):
         self.seed()
@@ -613,6 +648,20 @@ class HTTPBoundaryTests(unittest.TestCase):
             self.assertIsNone(
                 client.page("https://alice1.github.io/game/", repository())
             )
+
+    def test_429_does_not_sleep_on_final_attempt_or_record_pages_not_before(self):
+        now = [0.0]
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            now[0] += seconds
+
+        client = HttpClient(Budget(60, clock=lambda: now[0], sleep=sleep), timeout=1)
+        client.opener = Opener([Response(429, {"Retry-After": "2"}) for _ in range(4)])
+        self.assertIsNone(client.page("https://alice1.github.io/game/", repository()))
+        self.assertEqual(waits, [2, 2, 2])
+        self.assertEqual(client.not_before, {})
 
 
 if __name__ == "__main__":

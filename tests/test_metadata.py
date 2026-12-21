@@ -67,6 +67,35 @@ class TagRulesTests(unittest.TestCase):
         self.assertEqual(tags["languages"], ["TypeScript"])
         self.assertEqual(tags["contentLanguages"], ["fr-ca"])
 
+    def test_boolean_or_overlong_html_lang_is_ignored(self):
+        self.assertEqual(
+            classify(repository(), files={"index.html": "<html lang>"})[
+                "contentLanguages"
+            ],
+            [],
+        )
+        overlong = "-".join(["en"] + ["abcdefgh"] * 7)
+        self.assertEqual(len(overlong), 65)
+        self.assertEqual(
+            classify(repository(), files={"index.html": f'<html lang="{overlong}">'})[
+                "contentLanguages"
+            ],
+            [],
+        )
+        self.assertEqual(
+            classify(repository(), files={"index.html": '<html lang=" en-US ">'})[
+                "contentLanguages"
+            ],
+            ["en-us"],
+        )
+        self.assertEqual(
+            classify(
+                repository(),
+                files={"index.html": '<html lang="fr"><html lang="de">'},
+            )["contentLanguages"],
+            ["fr"],
+        )
+
     def test_generic_multiplayer_does_not_imply_online(self):
         tags = classify(repository(), "A multiplayer game.")
         self.assertEqual(tags["modes"], ["multiplayer-unspecified"])
@@ -340,9 +369,6 @@ class MetadataPipelineTests(unittest.TestCase):
         self.assertTrue(step_metadata(self.store, self.client))
         self.assertEqual(len(self.store.sites()), 1)
         self.assertEqual(self.store.sites()[0]["metadata"]["sourceStatus"], "partial")
-        self.assertFalse(
-            step_metadata(self.store, self.client)
-        )  # no tight failure loop
 
     def test_legacy_site_without_input_is_backfilled_without_resetting_scan(self):
         with self.store.db:
@@ -468,6 +494,69 @@ class MetadataPipelineTests(unittest.TestCase):
         self.client.github = truncated
         step_metadata(self.store, self.client)
         self.assertEqual(self.store.sites()[0]["metadata"]["sourceStatus"], "partial")
+        retry = self.store.db.execute(
+            "SELECT retry_after FROM game_metadata"
+        ).fetchone()[0]
+        self.assertIsNone(retry)
+
+    def test_invalid_utf8_blob_decodes_with_replacement(self):
+        raw = b"Genre: puzzle\n\xff\xfe"
+        sha = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        github = self.client.github
+
+        def with_bad_utf8(path, params=None):
+            if "/git/trees/" in path:
+                return {
+                    "tree": [
+                        {
+                            "path": "README.md",
+                            "type": "blob",
+                            "mode": "100644",
+                            "size": len(raw),
+                            "sha": sha,
+                        }
+                    ],
+                    "truncated": False,
+                }
+            if "/git/blobs/" in path:
+                return {
+                    "encoding": "base64",
+                    "size": len(raw),
+                    "content": base64.b64encode(raw).decode(),
+                }
+            return github(path, params)
+
+        self.client.github = with_bad_utf8
+        self.assertTrue(step_metadata(self.store, self.client))
+        tags = self.store.sites()[0]["metadata"]
+        self.assertEqual(tags["sourceStatus"], "checked")
+        self.assertEqual(tags["warnings"], [])
+
+    def test_deterministic_warnings_skip_retry_and_pending_outranks_partial(self):
+        self.client.files["package.json"] = "not json"
+        step_metadata(self.store, self.client)
+        row = self.store.db.execute(
+            "SELECT status,retry_after FROM game_metadata"
+        ).fetchone()
+        self.assertEqual(row["status"], "partial")
+        self.assertIsNone(row["retry_after"])
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE game_metadata SET retry_after='2000-01-01T00:00:00Z' "
+                "WHERE repo_id='1'"
+            )
+            self.store.db.execute(
+                "UPDATE repositories SET updated_at='2026-12-01T00:00:00Z' WHERE id='1'"
+            )
+            older = repository(
+                id=2, full_name="alice2/older", updated_at="2026-01-01T00:00:00Z"
+            )
+            self.store.add_repository(older, 0)
+            self.store.db.execute(
+                "UPDATE repositories SET site=? WHERE id='2'",
+                (json.dumps({"id": "2", "url": "https://alice2.github.io/older/"}),),
+            )
+        self.assertEqual(self.store.next_metadata()["id"], "2")
 
 
 if __name__ == "__main__":

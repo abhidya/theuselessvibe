@@ -81,7 +81,7 @@ export function createRoomSession({ loadCatalog, storage = null, now = Date.now,
       try {
         const code = normalizeCode(rawCode);
         const catalog = await loadCatalog(edition);
-        const order = await roomOrder(code, catalog.entries);
+        const order = await roomOrder(code, catalog.entries, undefined, { edition: catalog.edition });
         if (request !== serial) return;
         const key = `${code}:${catalog.edition}`;
         const saved = readPositions(storage).find(row => row.key === key);

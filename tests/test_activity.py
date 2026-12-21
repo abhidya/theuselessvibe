@@ -79,3 +79,47 @@ class ActivityTests(unittest.TestCase):
             call.return_value.stdout = json.dumps({"data": data})
             rows = [{"id": str(i), "repo": f"demo/test{i}"} for i in range(123, 127)]
             self.assertEqual(activity.query(rows), {"123": [0, 1234]})
+
+    def test_observations_preserve_newer_seed_entries_over_older_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            seed = Path(temp) / "seed.json"
+            cache = Path(temp) / "cache.json"
+            seed.write_text(
+                json.dumps(
+                    {
+                        "checkedBy": "2026-12-01T00:00:00Z",
+                        "repositories": {
+                            "1": [2, 100],
+                            "2": [1, 200],
+                            "3": [0, 300],
+                            "5": [1, 400],
+                        },
+                    }
+                )
+            )
+            cache.write_text(
+                json.dumps(
+                    {
+                        "1": ["2026-11-15T00:00:00Z", 1, 90],
+                        "2": [
+                            "2026-12-10T00:00:00Z",
+                            1,
+                            199,
+                            "2026-11-20T00:00:00Z",
+                        ],
+                        "3": ["2026-12-10T00:00:00Z", 5, 350],
+                        "4": ["2026-11-15T00:00:00Z", None, None],
+                        "5": ["2026-12-01T00:00:00+00:00", 3, 450],
+                        "6": "bad",
+                        "7": ["2026-12-10T00:00:00Z", 1],
+                    }
+                )
+            )
+            merged = activity.observations(seed=seed, cache=cache)
+            self.assertEqual(merged["1"], ["2026-12-01T00:00:00Z", 2, 100])
+            self.assertEqual(merged["2"], ["2026-12-01T00:00:00Z", 1, 200])
+            self.assertEqual(merged["3"], ["2026-12-10T00:00:00Z", 5, 350])
+            self.assertEqual(merged["4"], ["2026-11-15T00:00:00Z", None, None])
+            self.assertEqual(merged["5"], ["2026-12-01T00:00:00+00:00", 3, 450])
+            self.assertNotIn("6", merged)
+            self.assertNotIn("7", merged)
