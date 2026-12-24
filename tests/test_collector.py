@@ -696,6 +696,15 @@ class HTTPBoundaryTests(unittest.TestCase):
             client.github("/repos/alice1/game")
         self.assertEqual(len(client.opener.calls), 1)
 
+    def test_blocked_repository_is_unavailable_not_a_global_failure(self):
+        client = HttpClient(Budget(5), timeout=1)
+        client.opener = Opener(
+            [Response(403, {}, b'{"message":"Repository access blocked"}')] * 2
+        )
+        with self.assertRaises(HttpError) as raised:
+            client.github("/repos/alice1/game")
+        self.assertEqual(raised.exception.status, 451)
+
     def test_secondary_rate_limit_without_retry_header_pauses_safely(self):
         client = HttpClient(Budget(5), timeout=1)
         client.opener = Opener(
