@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       refresh:
@@ -73,7 +73,7 @@ jobs:
         run: |
           args=()
           if [ "$START_FRESH" = "true" ]; then args+=(--refresh); fi
-          python3 scripts/collect.py --config config/search.json --state .cache/catalog.sqlite --output site/data --max-seconds 600 --retry-unresolved "${args[@]}"
+          python3 scripts/collect.py --config config/search.json --state .cache/catalog.sqlite --output site/data --max-seconds 2700 --retry-unresolved "${args[@]}"
       - name: Preserve SQLite progress
         if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure')
         uses: actions/upload-artifact@v7
@@ -81,7 +81,7 @@ jobs:
           name: catalog-checkpoint
           path: .cache/catalog.sqlite
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 7
           include-hidden-files: true
       - name: Validate exported catalog
         run: |

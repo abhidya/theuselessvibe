@@ -25,6 +25,10 @@ Unicode URL paths and query strings are percent-encoded before requests, includi
 
 Adding only new discovery queries to an unfinished scan appends partitions without discarding its progress or good sites. Previously rejected rows are rechecked under the broader rules. Other search configuration changes, explicit `--refresh`, or the next completed-scan cycle start a replacement scan; prior accepted sites remain available during it.
 
+A scan that follows a finished one asks GitHub only for repositories pushed since that one began (`pushed:>=`), and every other repository keeps the verdict it has. Once a week the scan is a full one, which also finds what changes without a push: a topic added, or Pages switched on. `--refresh` starts a full scan at once.
+
+Most requests are shared. READMEs for queued page checks arrive twenty to a GraphQL request and their candidate pages load eight at a time; star counts arrive forty to a request. A repository such a request leaves out (renamed, removed, blocked, or with an unusual README name) is asked for singly through the REST API. Source tags and attribution need several REST requests each, so they stop for the run when fewer than 150 of the workflow's 1,000 hourly REST requests are left, and the rest of the work carries on. Cached READMEs and source files are stored deflated.
+
 **Reachable HTML plus game evidence is not proof of playability.** Counts report the collected snapshot, not an invented 30,000-game inventory. Repository license metadata does not automatically license every image, soundtrack or name.
 
 ## Popularity and admitted games
@@ -78,9 +82,9 @@ SQLite is the resumable collection state, not a browser dependency. Static JSON 
 
 ## Deployment and removals
 
-Use **Settings → Pages → GitHub Actions** for `Collect and deploy`. The workflow restores the latest SQLite checkpoint, collects and saves a bounded batch on scheduled and manual runs, validates the export and publishes the staged Pages bundle. Main pushes only re-export the checkpoint. Scheduled runs are requested every six hours. Collection is incremental across runs; completeness is explicitly recorded. Do not also use branch-based Pages publishing to replace the generated catalog with the old committed snapshot.
+Use **Settings → Pages → GitHub Actions** for `Collect and deploy`. The workflow restores the latest SQLite checkpoint, collects and saves a bounded batch on scheduled and manual runs, validates the export and publishes the staged Pages bundle. Main pushes only re-export the checkpoint. Scheduled runs are requested every hour and collect for up to 45 minutes. Collection is incremental across runs; completeness is explicitly recorded. Do not also use branch-based Pages publishing to replace the generated catalog with the old committed snapshot.
 
-The public repository's checkpoint artifacts contain public metadata, not secrets. They expire after 90 days; download a backup when longer retention matters. Generated JSON and SQLite are otherwise ignored by Git.
+The public repository's checkpoint artifacts contain public metadata, not secrets. They expire after 7 days; download a backup when longer retention matters. Generated JSON and SQLite are otherwise ignored by Git.
 
 Reports open a prefilled issue in this repository; they do not automatically delete a site. Add reviewed removals to `config/exclusions.json` and deploy. This affects the directory, not the source project. See [operations](OPERATIONS.md).
 

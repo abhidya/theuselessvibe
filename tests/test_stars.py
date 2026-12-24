@@ -324,7 +324,10 @@ class StarCheckpointTests(unittest.TestCase):
             store.db.close()
             # Recreate the schema from the pre-star version's checkpoint.
             db = sqlite3.connect(path)
-            db.execute("DROP INDEX IF EXISTS repository_refresh")
+            for (index,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
+            ).fetchall():
+                db.execute(f"DROP INDEX {index}")
             for column in (
                 "admitted_at",
                 "stars_checked_at",

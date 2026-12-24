@@ -27,6 +27,8 @@ from urllib.parse import quote, urlencode, urlsplit
 from game_metadata import MAX_FILE_BYTES, candidate_files, classify
 from game_metadata import VERSION as TAG_VERSION
 from http_client import (
+    BATCH_READMES,
+    BATCH_REPOSITORIES,
     MAX_JSON_BYTES,
     MAX_PAGE_BYTES,
     MAX_README_BYTES,
@@ -54,10 +56,12 @@ from store import (
     exclusion_url,
     is_excluded,
     json_text,
+    pack,
     repository_eligible,
     search_queries,
     source_key,
     split_range,
+    unpack,
     utc_iso,
     valid_stars,
 )
@@ -85,12 +89,14 @@ __all__ = [
     "is_excluded",
     "json_text",
     "owned_pages_url",
+    "pack",
     "repository_eligible",
     "request_url",
     "retry_delay",
     "search_queries",
     "source_key",
     "split_range",
+    "unpack",
     "utc_iso",
     "valid_stars",
     "visible_text",
@@ -335,6 +341,8 @@ def step_partition(store: Store, client: HttpClient, config: dict) -> bool:
     if partition is None:
         return False
     query = search_queries(config)[partition["query_index"]]
+    if store.get("pushedSince"):
+        query += " pushed:>=" + store.get("pushedSince")
     result = client.search(
         partition_query(query, partition["start_second"], partition["end_second"]),
         partition["page"],
@@ -431,10 +439,19 @@ def cache_fresh(checked_at: str | None, days: float) -> bool:
 def step_repository_refresh(store: Store, client: HttpClient, config: dict) -> bool:
     """Refresh admitted repositories without relying on low-star search results.
 
-    Each unit makes one bounded repository API request (with the HTTP client's
-    normal retry budget). The persisted scheduler and oldest-first queue share
-    runtime with discovery, page checks, tags and attribution.
+    Each unit makes one bounded API request (with the HTTP client's normal
+    retry budget) and stores every repository that request answered for. The
+    persisted scheduler and oldest-first queue share runtime with discovery,
+    page checks, tags and attribution.
     """
+    if not refresh_repository(store, client, config):
+        return False
+    while client.held(store.next_repository_refresh()):
+        refresh_repository(store, client, config)
+    return True
+
+
+def refresh_repository(store: Store, client: HttpClient, config: dict) -> bool:
     row = store.next_repository_refresh()
     if row is None:
         return False
@@ -458,7 +475,15 @@ def step_repository_refresh(store: Store, client: HttpClient, config: dict) -> b
     try:
         # IDs do not change when a repo is renamed/transferred, and cannot
         # accidentally refresh a different repository reusing the old name.
-        response = client.github("/repositories/" + quote(row["id"], safe=""))
+        # Due repositories share one request; one the batch leaves
+        # out (renamed, removed, blocked) is asked for by ID, as before.
+        response = client.batch(
+            row["id"],
+            lambda: [
+                json.loads(due["payload"])
+                for due in store.due_repository_refreshes(limit=BATCH_REPOSITORIES)
+            ],
+        ) or client.github("/repositories/" + quote(row["id"], safe=""))
         required = {
             "id",
             "name",
@@ -546,6 +571,22 @@ def step_repository_refresh(store: Store, client: HttpClient, config: dict) -> b
     return True
 
 
+def check_cached(store: Store, row, repo: dict, config: dict) -> bool:
+    """Whether the saved page check still stands, so the check needs no request."""
+    # Metadata is checked again on every full scan. Only network verification is cached.
+    cache_days = config.get("verificationMaxAgeDays", 7)
+    if row["outcome"] != "reachable":
+        cache_days = min(cache_days, 1)
+    cached_site = json.loads(row["site"]) if row["site"] else None
+    return (
+        row["check_fingerprint"] == store.fingerprint(repo)
+        and cache_fresh(row["checked_at"], cache_days)
+        and not is_excluded(
+            repo, cached_site.get("url") if cached_site else None, config
+        )
+    )
+
+
 def step_check(store: Store, client: HttpClient, config: dict) -> bool:
     row = store.next_check()
     if row is None:
@@ -560,18 +601,7 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
                 (store.scan, row["id"]),
             )
         return True
-    # Metadata is checked again on every full scan. Only network verification is cached.
-    cache_days = config.get("verificationMaxAgeDays", 7)
-    if row["outcome"] != "reachable":
-        cache_days = min(cache_days, 1)
-    cached_site = json.loads(row["site"]) if row["site"] else None
-    if (
-        row["check_fingerprint"] == fingerprint
-        and cache_fresh(row["checked_at"], cache_days)
-        and not is_excluded(
-            repo, cached_site.get("url") if cached_site else None, config
-        )
-    ):
+    if check_cached(store, row, repo, config):
         with store.db:
             store.db.execute(
                 "UPDATE repositories SET checked_scan=? WHERE id=?",
@@ -583,8 +613,34 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
     outcome = "no-owned-pages-url"
     checked_at = utc_iso()
     if repository_eligible(repo, admitted=bool(row["admitted_at"])):
+
+        def upcoming():
+            # The checks queued behind this one that will also need requests.
+            waiting = (
+                (later, json.loads(later["payload"]))
+                for later in store.upcoming_checks(100)
+            )
+            return [
+                queued
+                for later, queued in waiting
+                if repository_eligible(queued, admitted=bool(later["admitted_at"]))
+                and not is_excluded(queued, None, config)
+                and not check_cached(store, later, queued, config)
+            ][:BATCH_READMES]
+
+        def start_pages(queued, answer):
+            urls = candidate_urls(queued, answer["readme"], include_default=True)
+            # A check tries each in turn until one passes; a README that links
+            # to more pages than this loads the rest when it gets to them.
+            for url in urls[:8]:
+                if not is_excluded(queued, url, config):
+                    client.page_ahead(url, queued)
+
         try:
-            readme = client.readme(repo)
+            # Their READMEs arrive in one request and their pages load side
+            # by side, instead of two or more requests per check, one at a time.
+            ahead = client.batch(row["id"], upcoming, readme=True, each=start_pages)
+            readme = ahead["readme"] if ahead else client.readme(repo)
         except (HttpError, ResponseTooLargeError) as error:
             # These failures belong to this repository, not the batch. Keep
             # authentication, rate limits and service failures as global pauses.
@@ -693,9 +749,9 @@ def step_metadata(store: Store, client: HttpClient) -> bool:
     if row is None:
         return False
     repo = json.loads(row["payload"])
-    inputs = json.loads(row["metadata_inputs"] or "{}")
+    inputs = unpack(row["metadata_inputs"])
     snapshot = (
-        json.loads(row["metadata_snapshot"] or "{}")
+        unpack(row["metadata_snapshot"])
         if row["metadata_source_key"] == source_key(repo)
         else {}
     )
@@ -707,7 +763,7 @@ def step_metadata(store: Store, client: HttpClient) -> bool:
                 """INSERT INTO game_metadata(repo_id,inputs,source_key,snapshot,status)
                 VALUES(?,?,?,?,'pending') ON CONFLICT(repo_id) DO UPDATE SET
                 snapshot=excluded.snapshot,source_key=excluded.source_key,status='pending'""",
-                (row["id"], json_text(inputs), source_key(repo), json_text(snapshot)),
+                (row["id"], pack(inputs), source_key(repo), pack(snapshot)),
             )
 
     warnings = list(snapshot.get("warnings", []))
@@ -866,9 +922,9 @@ def step_metadata(store: Store, client: HttpClient) -> bool:
                 retry_after=excluded.retry_after""",
             (
                 row["id"],
-                json_text(inputs),
+                pack(inputs),
                 source_key(repo),
-                json_text(snapshot),
+                pack(snapshot),
                 json_text(tags),
                 TAG_VERSION,
                 status,
@@ -998,17 +1054,22 @@ def step_collection(store: Store, client: HttpClient, config: dict) -> bool:
     lanes = ("check",) * 8 + ("metadata", "discover", "stars", "attribution")
     actions = {
         "check": lambda: step_check(store, client, config),
-        "metadata": lambda: step_metadata(store, client),
+        # Several REST requests a unit: these two stand down near the hourly
+        # allowance so that it does not end a run the others could continue.
+        "metadata": lambda: client.rest_to_spare() and step_metadata(store, client),
         "discover": lambda: step_partition(store, client, config),
         "stars": lambda: step_repository_refresh(store, client, config),
-        "attribution": lambda: step_attribution(store, client),
+        "attribution": lambda: (
+            client.rest_to_spare() and step_attribution(store, client)
+        ),
     }
+    # Star counts come forty to a request, so they go before the tags.
     order = [
         lanes[turn % len(lanes)],
         "check",
+        "stars",
         "metadata",
         "discover",
-        "stars",
         "attribution",
     ]
     return any(actions[lane]() for lane in dict.fromkeys(order))
