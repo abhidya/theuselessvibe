@@ -4,6 +4,10 @@
 
 Open **Actions → Collect and deploy → Run workflow**. Leave **refresh** unchecked. The job restores the latest SQLite artifact and continues the incomplete scan. The displayed catalog count grows only as actual reachable URLs are collected.
 
+## Start from a database built elsewhere
+
+To replace the saved checkpoint, for example with one rechecked on another machine, attach it to a release as `catalog.sqlite.gz`, then run **Collect and deploy** with **seed** set to the release tag. That run collects from the seeded database and saves it as the new checkpoint; later runs continue from it. Delete the release afterwards.
+
 ## Change what gets discovered
 
 Edit `config/search.json`. Each `phrases` entry is searched separately with `baseQuery`. `discoveryQueries` adds independent topic and alternate-wording searches with the same eligibility constraints; results are deduplicated. Keep phrases explicit and specific enough to reduce matches from unrelated documentation. Appending only `discoveryQueries` to an unfinished scan preserves its existing partitions and accepted sites. Other configuration changes start a new discovery cycle.

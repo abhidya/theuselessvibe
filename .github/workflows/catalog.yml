@@ -11,6 +11,10 @@ on:
         description: Start a fresh scan, reusing recent website checks
         type: boolean
         default: false
+      seed:
+        description: Release tag whose catalog.sqlite.gz replaces the last checkpoint
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -44,8 +48,15 @@ jobs:
       - name: Restore latest SQLite checkpoint
         env:
           GH_TOKEN: ${{ github.token }}
+          SEED: ${{ inputs.seed }}
         run: |
           mkdir -p .cache
+          if [ -n "$SEED" ]; then
+            gh release download "$SEED" --repo "$GITHUB_REPOSITORY" --pattern catalog.sqlite.gz --dir .cache
+            gunzip .cache/catalog.sqlite.gz
+            test -s .cache/catalog.sqlite
+            exit 0
+          fi
           prior_run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=catalog-checkpoint&per_page=100" --jq '[.artifacts[] | select(.expired == false) | select(.workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .workflow_run.id // empty')
           test -n "$prior_run" || { echo "Missing checkpoint. Refusing to restart discovery."; exit 1; }
           gh run download "$prior_run" --repo "$GITHUB_REPOSITORY" --name catalog-checkpoint --dir .cache

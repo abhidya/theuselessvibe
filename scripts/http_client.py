@@ -251,6 +251,11 @@ class HttpClient:
                                 .decode("utf-8", errors="replace")
                                 .lower()
                             )
+                        if "repository access blocked" in rate_message:
+                            # GitHub's answer for a repository it took down. That
+                            # is this repository's state, like 451, not a broken
+                            # token, and must not pause the whole collection.
+                            raise HttpError(451, "Repository access blocked")
                         if status == 429 or (
                             resource
                             and status == 403
