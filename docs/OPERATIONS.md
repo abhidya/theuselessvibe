@@ -10,6 +10,14 @@ Edit `config/search.json`. Each `phrases` entry is searched separately with `bas
 
 Website phrase matching inspects fetched HTML, not canvas pixels or text produced later by JavaScript. The recorded evidence is useful during review, but is not an exhaustive classifier for games.
 
+## Remove a reported non-game
+
+The player's **Not a game** button opens a prefilled issue. If you agree, add the `not-a-game` label: the **Exclude a reported non-game** workflow adds the repository to `config/exclusions.json`, commits, and closes the issue. The website leaves the directory at the next collection run.
+
+## Check a change to the admission rule
+
+`tests/validation/labels.json` holds 300 hand-labeled repositories, sampled at random from each collector outcome. `python3 scripts/evaluate.py` runs the page check over them and prints precision and recall; `--code ../other-checkout/scripts` runs another version of the collector over the same recorded pages, to compare the two. Pages are recorded in `.cache/validation-http.sqlite` on first use, so keep that file: live pages change. After changing the rule, bump `CHECK_VERSION` in `scripts/store.py` so saved page checks are redone.
+
 ## Remove a reported result
 
 1. Review the issue's source repository and URL.

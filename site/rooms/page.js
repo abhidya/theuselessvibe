@@ -92,8 +92,11 @@ function render(view, navigation) {
     $('open-directly').href = view.site.url;
     $('star-repo').href = view.site.repoUrl;
     const report = new URL('https://github.com/abhidya/theuselessvibe/issues/new');
-    report.search = new URLSearchParams({ template: 'report-site.yml', title: `[Site report] ${view.site.repo}`, 'site-url': view.site.url, 'source-repository': view.site.repoUrl });
+    const fields = { 'site-url': view.site.url, 'source-repository': view.site.repoUrl };
+    report.search = new URLSearchParams({ template: 'report-site.yml', title: `[Site report] ${view.site.repo}`, ...fields });
     $('report-game').href = report.href;
+    report.search = new URLSearchParams({ template: 'not-a-game.yml', title: `[Not a game] ${view.site.repo}`, ...fields });
+    $('not-a-game').href = report.href;
   }
   renderHistory(view);
   renderFrame(view);

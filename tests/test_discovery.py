@@ -37,7 +37,7 @@ class URLRegressionTests(unittest.TestCase):
             ]
         )
         url, text = client.page("https://alice1.github.io/game/日本?x=…", repository())
-        self.assertEqual(text, "Play now")
+        self.assertEqual(text, "<p>Play now</p>")
         self.assertIn("niveau%E2%80%A6?label=caf%C3%A9%20test", url)
         for req in client.opener.calls:
             req.full_url.encode("ascii")
@@ -114,7 +114,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(queries), len(set(queries)))
         for query in queries:
             self.assertIn("stars:<2", query)
-            self.assertIn("license:mit", query)
+        # Only the broad query is too large to run without a licence filter.
+        self.assertEqual(sum("license:mit" in query for query in queries), 1)
         topics = [q for q in queries if q.startswith("topic:")]
         self.assertGreaterEqual(len(topics), 6)
         self.assertTrue(all("github.io" not in q and "fork:false" in q for q in topics))
@@ -211,12 +212,8 @@ class DiscoveryTests(unittest.TestCase):
             check.assert_called_once()
             attribution.assert_not_called()
 
-    def test_new_candidates_still_reject_forks_wrong_license_or_two_stars(self):
-        for change in (
-            {"fork": True},
-            {"license": {"spdx_id": "GPL-3.0"}},
-            {"stargazers_count": 2},
-        ):
+    def test_new_candidates_still_reject_forks_or_two_stars(self):
+        for change in ({"fork": True}, {"stargazers_count": 2}):
             store = Store(":memory:")
             try:
                 store.start(CONFIG, now=1000)

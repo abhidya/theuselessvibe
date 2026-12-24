@@ -151,15 +151,13 @@ class CurrentStarsTests(unittest.TestCase):
         attribution.assert_called_once()
         self.assertEqual(self.client.api_calls, ["/repositories/1"])
 
-    def test_refresh_removes_deleted_private_forked_or_non_mit_repositories(self):
+    def test_refresh_removes_deleted_private_or_forked_repositories(self):
         cases = [
             (None, HttpError(404)),
             (None, HttpError(410)),
             (None, HttpError(451)),
             ({"private": True}, None),
             ({"fork": True}, None),
-            ({"license": {"spdx_id": "GPL-3.0"}}, None),
-            ({"license": None}, None),
         ]
         for change, error in cases:
             with self.subTest(change=change, error=str(error)):

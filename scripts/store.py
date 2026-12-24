@@ -17,6 +17,8 @@ from game_metadata import VERSION as TAG_VERSION
 from http_client import CollectorError, request_url
 
 SCHEMA_VERSION = 1
+# Bump when the admission rule changes so cached page checks are redone.
+CHECK_VERSION = "2"
 REPOSITORY_REFRESH_SECONDS = 86400
 ATTRIBUTION_SCOPE = (
     "Latest 30 commits and pull requests among the latest 100 issue records"
@@ -64,10 +66,10 @@ def is_excluded(repo: dict, url: str | None, config: dict) -> bool:
 def search_queries(config: dict) -> list[str]:
     # Keep legacy queries first so an appended discovery source can resume the
     # existing checkpoint. Enforce the same eligibility on every new query.
+    # A query that needs a licence filter to stay tractable carries its own.
     legacy = [f'{config["baseQuery"]} "{term}"' for term in config["phrases"]]
     extra = [
-        f"{query} stars:<2 license:mit fork:false"
-        for query in config.get("discoveryQueries", [])
+        f"{query} stars:<2 fork:false" for query in config.get("discoveryQueries", [])
     ]
     return list(dict.fromkeys(legacy + extra))
 
@@ -115,7 +117,6 @@ def repository_eligible(repo: dict, *, admitted: bool = False) -> bool:
         and repo.get("private") is False
         and valid_stars(stars)
         and (admitted or stars < 2)
-        and (repo.get("license") or {}).get("spdx_id") == "MIT"
         and bool(repo.get("full_name"))
         and bool(repo.get("id"))
     )
@@ -312,7 +313,7 @@ class Store:
             key: value for key, value in repo.items() if key != "stargazers_count"
         }
         return hashlib.sha256(
-            (self.get("configHash") + json_text(metadata)).encode()
+            (self.get("configHash") + CHECK_VERSION + json_text(metadata)).encode()
         ).hexdigest()
 
     def add_repository(
@@ -593,21 +594,25 @@ class Store:
         counts = self.counts()
         # Periodic freshness must not keep a long discovery scan open forever.
         # Only its first pass over retained repositories gates scan completion.
-        complete = not any(
+        finished = not any(
             counts[key]
             for key in (
                 "pendingPartitions",
-                "unresolvedPartitions",
                 "pendingRepositoryChecks",
-                "pendingAttributionChecks",
                 "pendingScanStarRefreshes",
             )
         )
-        if complete and self.get("finishedAt") is None:
+        # Seconds GitHub never answers consistently and the attribution backlog
+        # keep the manifest honest (not complete) but must not stop the next
+        # scan from starting: that froze discovery of every newer repository.
+        complete = finished and not (
+            counts["unresolvedPartitions"] or counts["pendingAttributionChecks"]
+        )
+        if finished and self.get("finishedAt") is None:
             with self.db:
                 self.put("finishedAt", utc_iso())
                 # Admission survives search cutoff. Direct repository refreshes
-                # retire deleted/private/forked/non-MIT records instead.
+                # retire deleted/private/forked records instead.
                 self.db.execute(
                     "DELETE FROM repositories "
                     "WHERE seen_scan!=? AND admitted_at IS NULL",
@@ -629,9 +634,23 @@ class Store:
                 m.version AS metadata_version
             FROM repositories r LEFT JOIN game_metadata m ON m.repo_id=r.id
             WHERE r.site IS NOT NULL ORDER BY r.updated_at DESC,r.id"""
-        )
+        ).fetchall()
+        # Byte-identical pages are copies of one project (course templates,
+        # re-uploads). List the oldest repository only.
+        # shortcut: exact HTML match only, so a copy with one edited byte stays
+        # listed; upgrade to comparing the page's scripts if copies come back.
+        original: dict[str, tuple] = {}
         for row in rows:
             site = json.loads(row["site"])
+            key = (site.get("createdAt") or "", row["id"])
+            page = site.get("pageHash")
+            if page and key <= original.get(page, key):
+                original[page] = key
+        for row in rows:
+            site = json.loads(row["site"])
+            page = site.pop("pageHash", None)
+            if page and original[page] != (site.get("createdAt") or "", row["id"]):
+                continue
             payload = json.loads(row["payload"])
             stars = payload.get("stargazers_count")
             if not valid_stars(stars):

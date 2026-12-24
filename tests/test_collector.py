@@ -22,6 +22,8 @@ from collect import (
     load_config,
     manifest_metadata,
     owned_pages_url,
+    page_marks,
+    playable,
     refresh_attribution_state,
     search_queries,
     split_range,
@@ -459,6 +461,61 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(self.store.sites(), [])
         self.assertTrue(self.store.finish_if_complete())
 
+    # The collector fixes measured by scripts/evaluate.py.
+
+    def test_stuck_seconds_and_attribution_backlog_do_not_freeze_the_next_scan(self):
+        with self.store.db:
+            self.store.add_repository(repository(), 0)
+            self.store.db.execute("UPDATE partitions SET start_second=end_second")
+        step_partition(self.store, FakeClient([result([], 1001)]), CONFIG)
+        step_check(self.store, FakeClient(), CONFIG)
+        counts = self.store.counts()
+        self.assertTrue(counts["unresolvedPartitions"])
+        self.assertTrue(counts["pendingAttributionChecks"])
+        self.assertFalse(self.store.finish_if_complete())
+        self.assertIsNotNone(self.store.get("finishedAt"))
+
+    def test_admission_needs_more_than_a_readme_mention(self):
+        readme_only = [{"source": "readme", "value": "game"}]
+        opening = "# Snake\nA small puzzle game."
+        late = "# Charts\n" + "x" * 600 + " like a game"
+        canvas = page_marks("<canvas></canvas>", "")
+        cases = [
+            (readme_only, opening, "", False),
+            (readme_only + canvas, opening, "", True),
+            (readme_only + canvas, late, "", False),
+            (page_marks("<script>const GODOT_CONFIG = {}</script>", ""), "", "", True),
+            (page_marks("<title>Snake Game</title>", ""), "", "", True),
+            (page_marks("", "Score 0 Game Over Play again"), "", "", True),
+            ([{"source": "metadata", "value": "game"}], "", "", True),
+            ([{"source": "metadata", "value": "game"}], "", "docs " * 400, False),
+            (
+                [{"source": "topic", "value": "puzzle-game"}, *canvas],
+                "",
+                "x" * 4000,
+                True,
+            ),
+        ]
+        for evidence, readme, text, expected in cases:
+            with self.subTest(evidence=evidence, readme=readme[:20], text=text[:10]):
+                self.assertEqual(playable([], evidence, readme, text), expected)
+
+    def test_tool_with_a_play_link_is_rejected_and_unlicensed_game_admitted(self):
+        self.seed(repository(1, name="charts", description="A chart tool"))
+        self.seed(repository(2, license=None))
+        while step_check(self.store, FakeClient(), CONFIG):
+            pass
+        (site,) = self.store.sites()
+        self.assertEqual((site["id"], site["license"]), ("2", None))
+
+    def test_copies_of_one_page_list_only_the_oldest_repository(self):
+        self.seed(repository(1))
+        self.seed(repository(2, created_at="2019-01-01T00:00:00Z"))
+        while step_check(self.store, FakeClient(), CONFIG):
+            pass
+        self.assertEqual([site["id"] for site in self.store.sites()], ["2"])
+        self.assertNotIn("pageHash", self.store.sites()[0])
+
 
 class URLAndSignalTests(unittest.TestCase):
     def test_existing_trailing_hyphen_owner_keeps_owned_pages_links(self):
@@ -616,6 +673,19 @@ class HTTPBoundaryTests(unittest.TestCase):
         )
         self.assertIsNone(client.page("https://alice1.github.io/game/", repository()))
         self.assertEqual(len(client.opener.calls), 1)
+
+    def test_pages_redirect_to_its_custom_domain_is_followed(self):
+        client = HttpClient(Budget(60), timeout=1)
+        client.opener = Opener(
+            [
+                Response(301, {"Location": "https://game.example/"}),
+                Response(200, {"Content-Type": "text/html"}, b"<canvas></canvas>"),
+            ]
+        )
+        self.assertEqual(
+            client.page("https://alice1.github.io/game/", repository()),
+            ("https://alice1.github.io/game/", "<canvas></canvas>"),
+        )
 
     def test_github_token_is_not_forwarded_to_cross_host_redirect(self):
         client = HttpClient(Budget(60), token="test-only-token", timeout=1)

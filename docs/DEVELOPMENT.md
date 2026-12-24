@@ -12,7 +12,7 @@ See [room behavior and catalog editions](ROOMS.md). Rooms are not multiplayer ne
 
 ## Discovery and collection
 
-`config/search.json` keeps the original seven phrase queries and adds independent searches for game topics, the broad `game "github.io" in:readme` query, and alternate play-link wording. Every new source includes **0–1 stars, MIT, no forks**, reinforced by metadata checks. Copies that GitHub does not classify as forks may still appear.
+`config/search.json` keeps the original seven phrase queries and adds independent searches for game topics, the broad `game "github.io" in:readme` query, and alternate play-link wording. Every new source includes **0–1 stars, no forks**, reinforced by metadata checks. Only the broad `game` query keeps `license:mit`: without it the query matches about 280,000 repositories. Copies that GitHub does not classify as forks may still appear.
 
 The resumable Python collector uses SQLite to:
 

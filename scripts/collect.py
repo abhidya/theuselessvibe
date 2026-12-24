@@ -98,16 +98,11 @@ __all__ = [
 
 SEARCH_LIMIT = 1000
 PAGE_URL_PATTERN = re.compile(r"https://[^\s<>\"'`]+", re.IGNORECASE)
-GAME_TOPICS = {
-    "browser-game",
-    "html5-game",
-    "javascript-game",
-    "web-game",
-    "godot-game",
-    "js13k",
-}
 GAME_WORDS = re.compile(
-    r"\b(?:games?|pacman|tetris|minesweeper|sokoban|solitaire|breakout|platformer|roguelike|shootemup)\b",
+    r"\b(?:games?|juegos?|jogos?|jeux?|spiele?|gioco|giochi|gra|oyun"
+    r"|arcade|rpg|puzzle|shooter|roguelite|clicker"
+    r"|pacman|tetris|minesweeper|sokoban|solitaire|breakout|platformer|roguelike"
+    r"|shootemup)\b|игр[аыу]|游戏|遊戲|ゲーム|게임",
     re.IGNORECASE,
 )
 PLAY_CUES = (
@@ -244,10 +239,12 @@ def candidate_urls(
 
 
 def game_evidence(repo: dict, readme: str, page: str = "") -> list[dict]:
+    # "puzzle-game" declares a game; "game-engine" or "game-hacking" does not.
     evidence = [
         {"source": "topic", "value": topic.casefold()}
         for topic in repo.get("topics") or []
-        if isinstance(topic, str) and topic.casefold() in GAME_TOPICS
+        if isinstance(topic, str)
+        and (topic.casefold().endswith(("game", "games")) or topic == "js13k")
     ]
     # Names/descriptions alone are hints; they still require an owned, reachable
     # HTML page. No canvas or 200 response alone is labelled a working game.
@@ -267,6 +264,58 @@ def game_evidence(repo: dict, readme: str, page: str = "") -> list[dict]:
             {"source": source, "value": cue} for cue in PLAY_CUES if cue in normalized
         )
     return evidence
+
+
+# Loaders that only a game engine's web export ships: enough on their own.
+ENGINE_MARKS = re.compile(
+    r"GODOT_CONFIG|createUnityInstance|UnityLoader|phaser[^\"'\s>]*\.js"
+    r"|ka(?:play|boom)(?:[^\"'\s>]*\.m?js|\()|c3runtime|gdjs\.RuntimeGame"
+    r"|pygbag|love\.js|pico8_",
+    re.IGNORECASE,
+)
+# Charts and viewers draw on a canvas too, so this only supports other evidence.
+CANVAS_MARKS = re.compile(
+    r"<canvas\b|p5(?:\.min)?\.js|pixi[^\"'\s>]*\.js", re.IGNORECASE
+)
+# Words a game screen shows the player.
+PLAY_UI = re.compile(
+    r"\b(?:game over|play again|high ?scores?|new game|start game"
+    r"|press (?:space|enter|any key))\b",
+    re.IGNORECASE,
+)
+# More visible text than this, with nothing to play on the page, is a document.
+DOCUMENT_CHARS = 1500
+
+
+def page_marks(body: str, text: str) -> list[dict]:
+    marks = [
+        {"source": source, "value": mark.casefold()}
+        for source, pattern in (("canvas", CANVAS_MARKS), ("engine", ENGINE_MARKS))
+        for mark in list(dict.fromkeys(pattern.findall(body)))[:2]
+    ]
+    shown = PLAY_UI.search(text)
+    if shown:
+        marks.append({"source": "play", "value": shown.group(0).casefold()})
+    title = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
+    word = GAME_WORDS.search(html.unescape(title.group(1))) if title else None
+    if word:
+        marks.append({"source": "title", "value": word.group(0).casefold()})
+    return marks
+
+
+def playable(signals: list[dict], evidence: list[dict], readme: str, text: str) -> bool:
+    """Admission rule, tuned on tests/validation (run scripts/evaluate.py)."""
+    sources = {item["source"] for item in evidence + signals}
+    # Project sites, docs and landing pages mention games without being one.
+    if len(text) > DOCUMENT_CHARS and not sources & {"canvas", "engine", "play"}:
+        return False
+    # What the author declares, what the page calls itself, or a game on screen.
+    if sources & {"topic", "metadata", "title", "engine", "play"}:
+        return True
+    # A README mention alone admitted tools and dashboards. It counts when the
+    # README opens by calling the project a game and the page backs it up.
+    opening = re.sub(r"!?\[[^\]]*\]\([^)]*\)|<[^>]+>|https?://\S+", " ", readme)
+    return bool(sources & {"page", "canvas"}) and bool(GAME_WORDS.search(opening[:500]))
 
 
 def detect_signals(phrases: list[str], readme: str, page: str) -> list[dict]:
@@ -557,9 +606,8 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
             # The normal unsuccessful-check cache expires within a day, so a
             # later scan can reconsider the repository without a tight loop.
             return True
-        urls = candidate_urls(
-            repo, readme, include_default=bool(game_evidence(repo, readme))
-        )
+        # The page decides, so try the default Pages address whenever Pages is on.
+        urls = candidate_urls(repo, readme, include_default=True)
         if urls:
             outcome = "pages-unavailable"
         for url in urls:
@@ -569,13 +617,16 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
             verified = client.page(url, repo)
             if verified is None:
                 continue
-            final_url, page_text = verified
+            final_url, body = verified
+            page_text = visible_text(body)
             if is_excluded(repo, final_url, config):
                 outcome = "excluded"
                 continue
             signals = detect_signals(config["phrases"], readme, page_text)
-            evidence = game_evidence(repo, readme, page_text)
-            if not signals and not evidence:
+            evidence = game_evidence(repo, readme, page_text) + page_marks(
+                body, page_text
+            )
+            if not playable(signals, evidence, readme, page_text):
                 outcome = "no-current-playability-signals"
                 continue
             site = {
@@ -587,7 +638,7 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
                 "repoUrl": "https://github.com/" + repo["full_name"],
                 "stars": repo["stargazers_count"],
                 "starsCheckedAt": row["stars_checked_at"],
-                "license": "MIT",
+                "license": (repo.get("license") or {}).get("spdx_id"),
                 "updatedAt": repo.get("updated_at")
                 or repo.get("pushed_at")
                 or repo.get("created_at"),
@@ -595,6 +646,7 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
                 "checkedAt": checked_at,
                 "signals": signals,
                 "gameEvidence": evidence,
+                "pageHash": hashlib.sha256(body.encode()).hexdigest(),
             }
             outcome = "reachable"
             break
@@ -621,7 +673,13 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
                     (checked_at, store.scan, row["stars_checked_at"], row["id"]),
                 )
             store.observe_metadata(row["id"], repo, readme, checked_at)
-        elif outcome in ("excluded", "no-longer-eligible"):
+        elif outcome in (
+            "excluded",
+            "no-longer-eligible",
+            # Otherwise every page the stricter rule drops stays in the daily
+            # star-refresh queue forever.
+            "no-current-playability-signals",
+        ):
             store.db.execute(
                 "UPDATE repositories SET admitted_at=NULL WHERE id=?", (row["id"],)
             )
