@@ -82,6 +82,15 @@ class FakeClient:
         self.requests.append((query, page))
         return next(self.searches)
 
+    def batch(self, identifier, upcoming, **options):
+        return None  # Nothing fetched ahead: every request is made singly.
+
+    def held(self, row, **options):
+        return False
+
+    def rest_to_spare(self):
+        return True
+
     def readme(self, repo):
         self.readme_calls += 1
         return f"Play online: {repo['homepage']}"
@@ -397,7 +406,7 @@ class CollectorTest(unittest.TestCase):
         step_check(self.store, client, CONFIG)
         step_attribution(self.store, client)
         self.store.finish_if_complete()
-        self.store.start(CONFIG, now=1001)
+        self.store.start(CONFIG, refresh=True, now=1001)
         self.assertEqual(len(self.store.sites()), 1)
         counts = self.store.counts()
         self.assertEqual(counts["eligibleSites"], 1)

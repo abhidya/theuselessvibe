@@ -7,6 +7,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from http.client import InvalidURL
@@ -19,6 +20,20 @@ PAGE_SIZE = 100
 MAX_README_BYTES = 1024 * 1024
 MAX_PAGE_BYTES = 256 * 1024
 MAX_JSON_BYTES = 8 * 1024 * 1024
+# Where a README usually is, in the order GitHub prefers. Any other spelling
+# is found by the README endpoint, one request for that repository.
+README_PATHS = (
+    ".github/README.md",
+    "README.md",
+    "readme.md",
+    "Readme.md",
+)
+# GitHub abandons a GraphQL query after 10 seconds, and spends about 0.1 s on
+# each repository in it: 100 at once timed out. These take 3 to 4 seconds.
+BATCH_REPOSITORIES = 40
+BATCH_READMES = 20
+# REST requests kept back for the single lookups a batch leaves out.
+REST_RESERVE = 150
 USER_AGENT = "TheUselessVibeCatalog/1.0 (+https://github.com/abhidya/theuselessvibe)"
 
 
@@ -184,6 +199,12 @@ class HttpClient:
         self.opener = build_opener(NoRedirect())
         self.next_search = 0.0
         self.not_before: dict[str, float] = {}
+        self.remaining: dict[str, int] = {}
+        # Answers fetched ahead of the unit of work that will use them.
+        self.asked: set[tuple[bool, str]] = set()
+        self.batched: dict[tuple[bool, str], dict] = {}
+        self.ahead: dict[str, Future] = {}
+        self.pool = ThreadPoolExecutor(8)
 
     def _request(
         self,
@@ -193,6 +214,7 @@ class HttpClient:
         allowed: Callable[[str], bool],
         limit: int,
         resource: str | None = None,
+        data: bytes | None = None,
     ) -> tuple[bytes, dict, str]:
         for attempt in range(4):
             self.budget.check(self.timeout + 1)
@@ -213,7 +235,7 @@ class HttpClient:
                         raise HttpError(
                             400, "URL or redirect is outside the permitted host/path"
                         )
-                    request = Request(target, headers=headers)
+                    request = Request(target, data=data, headers=headers)
                     try:
                         response = self.opener.open(request, timeout=self.timeout)
                     except HTTPError as error:
@@ -226,6 +248,9 @@ class HttpClient:
                             key.lower(): value
                             for key, value in response.headers.items()
                         }
+                        left = response_headers.get("x-ratelimit-remaining", "")
+                        if resource and left.isdigit():
+                            self.remaining[resource] = int(left)
                         if (
                             resource
                             and response_headers.get("x-ratelimit-remaining") == "0"
@@ -305,9 +330,16 @@ class HttpClient:
         )
 
     def github(
-        self, path: str, params: dict | None = None, *, raw: bool = False
+        self,
+        path: str,
+        params: dict | None = None,
+        *,
+        raw: bool = False,
+        query: str | None = None,
     ) -> Any:
         resource = "search" if path.startswith("/search/") else "core"
+        if query:
+            resource = "graphql"
         url = "https://api.github.com" + path
         if params:
             url += "?" + urlencode(params)
@@ -320,6 +352,8 @@ class HttpClient:
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
+        if query:
+            headers["Content-Type"] = "application/json"
 
         def allowed(candidate):
             parsed = urlsplit(candidate)
@@ -336,8 +370,144 @@ class HttpClient:
             allowed=allowed,
             limit=MAX_README_BYTES if raw else MAX_JSON_BYTES,
             resource=resource,
+            data=json.dumps({"query": query}).encode() if query else None,
         )
         return body.decode("utf-8", errors="replace") if raw else json.loads(body)
+
+    def repositories(self, repos: list[dict], *, readme: bool = False) -> dict:
+        """Many repositories in one GraphQL request.
+
+        Returns {id: repository worded as the REST API words it}, or with
+        `readme`, {id: {"readme": text}}: GitHub spends longer on every field,
+        and a page check needs only the README. Whatever is renamed, removed,
+        blocked or has no usual README is left out, to be requested singly
+        where each failure already has its meaning.
+        """
+        fields = (
+            "databaseId name nameWithOwner owner{login} description homepageUrl "
+            "stargazerCount isFork isPrivate createdAt updatedAt pushedAt "
+            "licenseInfo{id key name spdxId} primaryLanguage{name} "
+            "defaultBranchRef{name} repositoryTopics(first:20){nodes{topic{name}}}"
+        )
+        if readme:
+            fields = "databaseId" + "".join(
+                f" f{index}: object(expression:{json.dumps('HEAD:' + path)})"
+                "{... on Blob{text isTruncated byteSize}}"
+                for index, path in enumerate(README_PATHS)
+            )
+        query = "".join(
+            f"r{index}: repository(owner:{json.dumps(repo['owner']['login'])},"
+            f"name:{json.dumps(repo['name'])}){{{fields}}} "
+            for index, repo in enumerate(repos)
+        )
+        answer = self.github("/graphql", query=f"query{{{query}}}").get("data") or {}
+        found = {}
+        for index, old in enumerate(repos):
+            node = answer.get(f"r{index}")
+            if not node or str(node["databaseId"]) != str(old["id"]):
+                continue
+            if readme:
+                blob = next(
+                    filter(None, (node.get(f"f{i}") for i in range(len(README_PATHS)))),
+                    None,
+                )
+                if (
+                    blob
+                    and blob["text"] is not None
+                    and not blob["isTruncated"]
+                    and blob["byteSize"] <= MAX_README_BYTES
+                ):
+                    found[str(old["id"])] = {"readme": blob["text"]}
+                continue
+            license = node["licenseInfo"]
+            if license and license["spdxId"] == (old.get("license") or {}).get(
+                "spdx_id"
+            ):
+                # REST words this object differently; an unchanged licence must
+                # not look like a change that redoes the page check.
+                license = old["license"]
+            elif license:
+                license = {
+                    "key": license["key"],
+                    "name": license["name"],
+                    "spdx_id": license["spdxId"],
+                    "node_id": license["id"],
+                }
+            found[str(old["id"])] = {
+                "id": node["databaseId"],
+                "name": node["name"],
+                "full_name": node["nameWithOwner"],
+                "owner": {"login": node["owner"]["login"]},
+                "description": node["description"],
+                "homepage": node["homepageUrl"],
+                "stargazers_count": node["stargazerCount"],
+                "fork": node["isFork"],
+                "private": node["isPrivate"],
+                "license": license,
+                "created_at": node["createdAt"],
+                "updated_at": node["updatedAt"],
+                "pushed_at": node["pushedAt"],
+                # GraphQL does not report Pages; a page check finds it switched off.
+                "has_pages": old.get("has_pages"),
+                # REST lists topics in alphabetical order.
+                "topics": sorted(
+                    topic["topic"]["name"]
+                    for topic in node["repositoryTopics"]["nodes"]
+                ),
+                "language": (node["primaryLanguage"] or {}).get("name"),
+                "default_branch": (node["defaultBranchRef"] or {}).get("name"),
+            }
+        return found
+
+    def batch(
+        self,
+        identifier: str,
+        upcoming: Callable[[], list[dict]],
+        *,
+        readme: bool = False,
+        each: Callable[[dict, dict], None] | None = None,
+    ) -> dict | None:
+        """One repository's answer from a request shared with those queued behind it.
+
+        The first time a repository that was not yet asked for comes up, it and
+        `upcoming()` go out together. Each is asked this way once, so what a
+        batch leaves out is requested singly by the caller and never batched
+        again in this run.
+        """
+        key = (readme, str(identifier))
+        if key not in self.asked and self.token:
+            repos = upcoming()
+            self.asked.add(key)
+            if readme:
+                # Pages started for the batch before this one and never needed.
+                for unused in self.ahead.values():
+                    unused.cancel()
+                self.ahead.clear()
+            self.asked.update((readme, str(repo["id"])) for repo in repos)
+            try:
+                found = self.repositories(repos, readme=readme)
+            except BudgetExpiredError:
+                raise
+            except (CollectorError, ValueError, KeyError, TypeError):
+                found = {}
+            by_id = {str(repo["id"]): repo for repo in repos}
+            for name, answer in found.items():
+                self.batched[readme, name] = answer
+                if each:
+                    each(by_id[name], answer)
+        return self.batched.pop(key, None)
+
+    def held(self, row, *, readme: bool = False) -> bool:
+        """Whether a batch already answered for this queued repository."""
+        return row is not None and (readme, str(row["id"])) in self.batched
+
+    def rest_to_spare(self) -> bool:
+        """Whether work that takes several REST requests a unit may go on.
+
+        GitHub allows a workflow 1,000 REST requests an hour. The work that
+        needs almost none (page checks, star counts) carries on past that.
+        """
+        return self.remaining.get("core", REST_RESERVE + 1) > REST_RESERVE
 
     def search(self, query: str, page: int) -> dict:
         return self.github(
@@ -360,7 +530,15 @@ class HttpClient:
                 return ""
             raise
 
+    def page_ahead(self, url: str, repo: dict) -> None:
+        """Start fetching a page that an upcoming check will ask for."""
+        self.ahead[url] = self.pool.submit(self._page, url, repo)
+
     def page(self, url: str, repo: dict) -> tuple[str, str] | None:
+        started = self.ahead.pop(url, None)
+        return started.result() if started else self._page(url, repo)
+
+    def _page(self, url: str, repo: dict) -> tuple[str, str] | None:
         """Fetch an owned Pages URL; return (owned URL, raw HTML)."""
         owned_hops = []
 

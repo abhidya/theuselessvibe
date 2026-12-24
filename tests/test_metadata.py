@@ -18,6 +18,7 @@ from collect import (
     step_check,
     step_collection,
     step_metadata,
+    unpack,
 )
 from game_metadata import MAX_FILE_BYTES, MAX_FILES, VERSION, candidate_files, classify
 from test_collector import CONFIG, FakeClient, repository
@@ -460,7 +461,7 @@ class MetadataPipelineTests(unittest.TestCase):
                         row = store.db.execute(
                             "SELECT snapshot FROM game_metadata"
                         ).fetchone()
-                        snapshot = json.loads(row[0])
+                        snapshot = unpack(row[0])
                         snapshot["done"].append("package.json")
                         store.db.execute(
                             "UPDATE game_metadata SET snapshot=?",

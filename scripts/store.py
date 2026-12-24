@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 import uuid
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ SCHEMA_VERSION = 1
 # Bump when the admission rule changes so cached page checks are redone.
 CHECK_VERSION = "2"
 REPOSITORY_REFRESH_SECONDS = 86400
+# Between full scans, a scan asks only for repositories pushed since the last.
+FULL_SCAN_SECONDS = 7 * 86400
 ATTRIBUTION_SCOPE = (
     "Latest 30 commits and pull requests among the latest 100 issue records"
 )
@@ -61,6 +64,17 @@ def is_excluded(repo: dict, url: str | None, config: dict) -> bool:
         and exclusion_url(url)
         in {exclusion_url(value) for value in exclusions.get("urls", [])}
     )
+
+
+def pack(value: dict) -> bytes:
+    """Cached READMEs and source files are most of the database: deflate them."""
+    return zlib.compress(json_text(value).encode())
+
+
+def unpack(stored: bytes | str | None) -> dict:
+    if isinstance(stored, bytes):
+        stored = zlib.decompress(stored)
+    return json.loads(stored or "{}")
 
 
 def search_queries(config: dict) -> list[str]:
@@ -203,8 +217,39 @@ class Store:
             CREATE INDEX IF NOT EXISTS repository_attribution_pending
                 ON repositories(updated_at DESC, id)
                 WHERE site IS NOT NULL AND attribution_status='pending';
+            -- The work queues are read once per unit of work. Each index holds
+            -- every column its queue tests, in queue order, so finding the next
+            -- item never reads the table, even when nothing is waiting.
+            CREATE INDEX IF NOT EXISTS repository_check_queue
+                ON repositories(seen_scan, updated_at DESC, id, checked_scan);
+            CREATE INDEX IF NOT EXISTS repository_check_queue_admitted
+                ON repositories(repository_checked_scan, updated_at DESC, id,
+                    checked_scan) WHERE admitted_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS repository_listed
+                ON repositories(updated_at DESC, id, attribution_status,
+                    checked_scan, outcome) WHERE site IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS repository_refresh_state
+                ON repositories(repository_checked_scan, repository_retry_after,
+                    repository_checked_at) WHERE admitted_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS metadata_state
+                ON game_metadata(repo_id, status, version, retry_after);
         """)
         self.db.commit()
+        self.db.create_function(
+            "deflate", 1, lambda text: zlib.compress(text.encode()), deterministic=True
+        )
+        plain = "typeof(inputs)='text' OR typeof(snapshot)='text'"
+        if self.db.execute(
+            f"SELECT 1 FROM game_metadata WHERE {plain} LIMIT 1"
+        ).fetchone():
+            # One pass over a checkpoint written before these were deflated.
+            with self.db:
+                for column in ("inputs", "snapshot"):
+                    self.db.execute(
+                        f"UPDATE game_metadata SET {column}=deflate({column}) "
+                        f"WHERE typeof({column})='text'"
+                    )
+            self.db.execute("VACUUM")
 
     def get(self, key: str, default=None):
         row = self.db.execute(
@@ -235,6 +280,7 @@ class Store:
         search_config = {
             key: value for key, value in config.items() if key != "exclusions"
         }
+        last = None  # When the scan before this one began, if this one adds to it.
         config_hash = hashlib.sha256(json_text(search_config).encode()).hexdigest()
         old_hash = self.get("configHash")
         if self.scan:
@@ -283,12 +329,22 @@ class Store:
                         (self.scan,),
                     )
                 return
-            refresh = (
-                refresh or old_hash != config_hash or self.get("finishedAt") is not None
-            )
-            if not refresh:
-                return
+            if not refresh and old_hash == config_hash:
+                if self.get("finishedAt") is None:
+                    return
+                # A push is how a repository's README or page changes, so one
+                # not pushed since the last scan began keeps its verdict.
+                # shortcut: a topic added or Pages switched on without a push
+                # waits for the weekly full scan; shorten FULL_SCAN_SECONDS if
+                # that is too long.
+                last = self.get("throughSecond")
         now = int(time.time()) if now is None else now
+        if (
+            last is not None
+            and now - self.get("fullScanSecond", 0) >= FULL_SCAN_SECONDS
+        ):
+            last = None
+        previous = self.scan
         with self.db:
             self.db.execute("DELETE FROM partitions")
             self.db.execute("DELETE FROM query_matches")
@@ -300,6 +356,16 @@ class Store:
             self.put("throughSecond", now)
             self.put("finishedAt", None)
             self.put("reportedMatchesByQuery", {})
+            # An hour of overlap covers GitHub's search index running behind.
+            self.put("pushedSince", utc_iso(last - 3600) if last else None)
+            if last:
+                self.db.execute(
+                    "UPDATE repositories SET seen_scan=?1,checked_scan=?1 "
+                    "WHERE seen_scan=?2 AND checked_scan=?2",
+                    (self.scan, previous),
+                )
+            else:
+                self.put("fullScanSecond", now)
             for index, _ in enumerate(search_queries(config)):
                 self.db.execute(
                     "INSERT INTO partitions(query_index,start_second,end_second) "
@@ -411,20 +477,35 @@ class Store:
                 )
 
     def next_check(self):
-        return self.db.execute(
-            """SELECT * FROM repositories WHERE
-            (seen_scan=? OR (admitted_at IS NOT NULL AND repository_checked_scan=?))
-            AND (checked_scan IS NULL OR checked_scan!=?)
-            ORDER BY updated_at DESC,id LIMIT 1""",
-            (self.scan, self.scan, self.scan),
-        ).fetchone()
+        rows = self.upcoming_checks(1)
+        return rows[0] if rows else None
 
-    def due_repository_refreshes(self, *, count: bool = False, scan_only: bool = False):
+    def upcoming_checks(self, limit: int) -> list:
+        # One walk per way into the queue, each stopping at its first match.
+        # A single query over both read every row whenever little was waiting.
+        first = (
+            "SELECT * FROM (SELECT * FROM repositories WHERE {} "
+            "AND (checked_scan IS NULL OR checked_scan!=?1) "
+            "ORDER BY updated_at DESC,id LIMIT ?2)"
+        )
+        return self.db.execute(
+            first.format("seen_scan=?1")
+            + " UNION "
+            + first.format("admitted_at IS NOT NULL AND repository_checked_scan=?1")
+            + " ORDER BY updated_at DESC,id LIMIT ?2",
+            (self.scan, limit),
+        ).fetchall()
+
+    def due_repository_refreshes(
+        self, *, count: bool = False, scan_only: bool = False, limit: int = 1
+    ):
         # Oldest checked first; retries back off and neither a huge catalog nor
         # a repeatedly failing entry can monopolize this lane.
         selection = "COUNT(*)" if count else "*"
         order = (
-            "" if count else " ORDER BY COALESCE(repository_checked_at, ''),id LIMIT 1"
+            ""
+            if count
+            else f" ORDER BY COALESCE(repository_checked_at, ''),id LIMIT {int(limit)}"
         )
         freshness = (
             ""
@@ -487,7 +568,7 @@ class Store:
                 retry_after=NULL""",
             (
                 identifier,
-                json_text(inputs),
+                pack(inputs),
                 input_key,
                 source_key(repo),
                 snapshot,
@@ -497,17 +578,28 @@ class Store:
         )
 
     def next_metadata(self):
-        return self.db.execute(
-            """SELECT r.*, m.inputs AS metadata_inputs, m.snapshot AS metadata_snapshot,
-            m.source_key AS metadata_source_key
-            FROM repositories r LEFT JOIN game_metadata m ON m.repo_id=r.id
-            WHERE r.site IS NOT NULL
-                AND (m.repo_id IS NULL OR m.version!=? OR m.status='pending'
-                OR (m.retry_after IS NOT NULL AND m.retry_after<=?))
-            ORDER BY CASE WHEN m.status='partial' THEN 1 ELSE 0 END,
-                r.updated_at DESC,r.id LIMIT 1""",
-            (TAG_VERSION, utc_iso()),
-        ).fetchone()
+        # Find the site from the indexes alone, then read its one wide row:
+        # a metadata row carries cached source, far too large to scan past.
+        for partial in ("COALESCE(m.status,'')!='partial'", "m.status='partial'"):
+            found = self.db.execute(
+                f"""SELECT r.id FROM repositories r
+                LEFT JOIN game_metadata m INDEXED BY metadata_state ON m.repo_id=r.id
+                WHERE r.site IS NOT NULL AND {partial}
+                    AND (m.repo_id IS NULL OR m.version!=? OR m.status='pending'
+                    OR (m.retry_after IS NOT NULL AND m.retry_after<=?))
+                ORDER BY r.updated_at DESC,r.id LIMIT 1""",
+                (TAG_VERSION, utc_iso()),
+            ).fetchone()
+            if found:
+                return self.db.execute(
+                    """SELECT r.*, m.inputs AS metadata_inputs,
+                    m.snapshot AS metadata_snapshot,
+                    m.source_key AS metadata_source_key
+                    FROM repositories r LEFT JOIN game_metadata m ON m.repo_id=r.id
+                    WHERE r.id=?""",
+                    found,
+                ).fetchone()
+        return None
 
     def next_attribution(self):
         return self.db.execute(
@@ -567,7 +659,8 @@ class Store:
                 THEN 1 ELSE 0 END),
             SUM(CASE WHEN m.version=? AND m.status='checked' THEN 1 ELSE 0 END),
             SUM(CASE WHEN m.version=? AND m.status='partial' THEN 1 ELSE 0 END)
-            FROM repositories r LEFT JOIN game_metadata m ON r.id=m.repo_id
+            FROM repositories r
+            LEFT JOIN game_metadata m INDEXED BY metadata_state ON r.id=m.repo_id
             WHERE r.site IS NOT NULL""",
             (TAG_VERSION, TAG_VERSION, TAG_VERSION),
         ).fetchone()
