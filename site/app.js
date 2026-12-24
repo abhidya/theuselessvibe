@@ -35,9 +35,10 @@ function validSite(site) {
       url.hostname === `${site.repo.split('/')[0].toLowerCase()}.github.io`;
   } catch { return false; }
 }
-function reportURL(site) {
+function reportURL(site, notGame) {
   const url = new URL(`${PROJECT}/issues/new`);
-  url.search = new URLSearchParams({ template: 'report-site.yml', title: `[Site report] ${site.repo}`,
+  url.search = new URLSearchParams({ template: notGame ? 'not-a-game.yml' : 'report-site.yml',
+    title: `[${notGame ? 'Not a game' : 'Site report'}] ${site.repo}`,
     'site-url': site.url, 'source-repository': sourceURL(site) });
   return url.href;
 }
@@ -235,6 +236,7 @@ function openPlayer(site) {
   closeDialog('player-history-drawer'); closeDialog('player-more-dialog');
   $('player-name').textContent = site.name; $('player-repo').textContent = site.repo;
   $('player-direct').href = site.url; $('player-star').href = sourceURL(site); $('player-report').href = reportURL(site);
+  $('player-not-game').href = reportURL(site, true);
   $('player-loading').textContent = 'Loading game…'; $('player-loading').hidden = false;
   // Replace the browsing context, not just src: previous games cannot add
   // navigations to this player's trail, keep audio running or retain focus.

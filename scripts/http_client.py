@@ -117,6 +117,15 @@ def owned_pages_url(raw: str, repo: dict) -> str | None:
         return None
 
 
+def public_host(host: str | None) -> bool:
+    """A DNS name with an alphabetic TLD: never an address literal or local name."""
+    return bool(
+        host
+        and re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+", host)
+        and not host.endswith((".local", ".internal", ".localhost"))
+    )
+
+
 class VisibleText(HTMLParser):
     OMIT = frozenset(("script", "style", "head", "template", "noscript", "svg"))
 
@@ -347,8 +356,20 @@ class HttpClient:
             raise
 
     def page(self, url: str, repo: dict) -> tuple[str, str] | None:
+        """Fetch an owned Pages URL; return (owned URL, raw HTML)."""
+        owned_hops = []
+
         def allowed(candidate):
-            return owned_pages_url(candidate, repo) is not None
+            # A Pages custom domain is reached by redirect from the owned URL.
+            # request_url() already required HTTPS, so an http-only domain (which
+            # the catalog's iframe could not load) still fails here.
+            # Another github.io path is someone else's project, never a redirect
+            # target GitHub issues for this repository.
+            owned_hops.append(owned_pages_url(candidate, repo) is not None)
+            host = urlsplit(candidate).hostname or ""
+            return owned_hops[-1] or (
+                owned_hops[0] and public_host(host) and not host.endswith(".github.io")
+            )
 
         try:
             body, headers, final_url = self._request(
@@ -367,8 +388,10 @@ class HttpClient:
         mime = headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if mime not in ("text/html", "application/xhtml+xml") or not body.strip():
             return None
-        return owned_pages_url(final_url, repo), visible_text(
-            body.decode("utf-8", errors="replace")
+        # The catalog links the owned URL; the browser follows the same redirect.
+        return (
+            owned_pages_url(final_url, repo) or owned_pages_url(url, repo),
+            body.decode("utf-8", errors="replace"),
         )
 
     def attribution(self, repo: dict) -> dict:

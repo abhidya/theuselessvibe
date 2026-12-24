@@ -55,7 +55,7 @@ def check(directory):
             "Unexpected website authority"
         )
         stars = site.get("stars")
-        assert site["license"] == "MIT", "Site no longer matches license metadata"
+        assert isinstance(site.get("license"), (str, type(None))), "Invalid license"
         assert (stars is None and popularity) or (
             isinstance(stars, int)
             and not isinstance(stars, bool)

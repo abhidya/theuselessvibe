@@ -1,0 +1,35 @@
+name: Exclude a reported non-game
+
+# Only people with triage rights can add a label, so the label is the review.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: exclusions
+  cancel-in-progress: false
+
+jobs:
+  exclude:
+    if: github.event.label.name == 'not-a-game'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Add the repository to the exclusions
+        env:
+          BODY: ${{ github.event.issue.body }}
+          ISSUE: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=$(python3 scripts/exclude.py config/exclusions.json)
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "Exclude $repo (#$ISSUE)"
+            git push
+          fi
+          gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" --comment "Excluded \`$repo\`. It leaves the directory at the next collection run."

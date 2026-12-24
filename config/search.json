@@ -1,5 +1,5 @@
 {
-  "baseQuery": "\"github.io\" in:readme stars:<2 license:mit",
+  "baseQuery": "\"github.io\" in:readme stars:<2",
   "phrases": [
     "play online",
     "play in browser",
@@ -13,7 +13,7 @@
   "verificationMaxAgeDays": 7,
   "attributionMaxAgeDays": 7,
   "discoveryQueries": [
-    "game \"github.io\" in:readme",
+    "game \"github.io\" in:readme license:mit",
     "topic:browser-game",
     "topic:html5-game",
     "topic:javascript-game",

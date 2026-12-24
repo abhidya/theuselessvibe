@@ -1,0 +1,21 @@
+name: Not a game
+description: Tell us a listed website is not a playable game.
+title: '[Not a game] '
+body:
+  - type: input
+    id: site-url
+    attributes:
+      label: Website URL
+      placeholder: https://owner.github.io/project/
+    validations:
+      required: true
+  - type: input
+    id: source-repository
+    attributes:
+      label: Source repository
+      placeholder: https://github.com/owner/project
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: The maintainer reviews each report. A confirmed report removes the website from this directory only.

@@ -135,7 +135,7 @@ function parseSite(value) {
   assert(source.hostname === 'github.com' && !source.search && !source.hash);
   assert(source.pathname.replace(/\/$/, '').toLowerCase() === `/${value.repo}`.toLowerCase());
   // Discovery admits small repositories; already-admitted games can gain stars.
-  assert((value.stars == null || isCount(value.stars)) && value.license === 'MIT');
+  assert((value.stars == null || isCount(value.stars)) && (value.license == null || isText(value.license, 64)));
   assert(value.commits == null || isCount(value.commits));
   assert(value.commitsCheckedAt == null || isDate(value.commitsCheckedAt));
   assert(value.starsCheckedAt == null || isDate(value.starsCheckedAt));
@@ -168,7 +168,7 @@ function parseSite(value) {
     commitsCheckedAt: value.commitsCheckedAt ?? null,
     stars: value.stars ?? null,
     starsCheckedAt: value.starsCheckedAt ?? null,
-    license: 'MIT',
+    license: value.license ?? null,
     updatedAt: value.updatedAt,
     createdAt: value.createdAt,
     checkedAt: value.checkedAt,
