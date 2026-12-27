@@ -147,8 +147,12 @@ def course_copy(repo: dict, node: dict, rules: dict) -> bool:
         "login", ""
     )
     name = (repo.get("name") or "").casefold()
-    return template.casefold() in rules["courseOwners"] or any(
-        name.startswith(course) for course in rules["courseRepos"]
+    return (
+        template.casefold() in rules["courseOwners"]
+        or name.startswith(tuple(rules["courseRepos"]))
+        or (node.get("description") or "").startswith(
+            tuple(rules["courseDescriptions"])
+        )
     )
 
 

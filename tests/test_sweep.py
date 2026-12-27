@@ -159,6 +159,9 @@ class SweepTests(unittest.TestCase):
         template = {"templateRepository": {"owner": {"login": "Skills"}}}
         self.assertTrue(course_copy({"name": "x"}, template, RULES))
         self.assertTrue(course_copy({"name": "release-based-workflow"}, {}, RULES))
+        described = {"description": "A fun way to learn about git troubleshooting."}
+        self.assertTrue(course_copy({"name": "x"}, described, RULES))
+        self.assertFalse(course_copy({"name": "x"}, {}, RULES))
 
 
 if __name__ == "__main__":
