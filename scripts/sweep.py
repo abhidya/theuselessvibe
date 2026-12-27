@@ -11,10 +11,16 @@ import hashlib
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from urllib.parse import quote
 
-from http_client import PAGE_SIZE, CollectorError, owned_pages_url
+from http_client import (
+    PAGE_SIZE,
+    BudgetExpiredError,
+    CollectorError,
+    owned_pages_url,
+)
 from store import (
     compact_repository,
     is_excluded,
@@ -24,8 +30,13 @@ from store import (
     utc_iso,
 )
 
-# A folder listing per entry, so this stays under GitHub's 10 second query limit.
-BATCH = 20
+# Repositories per GraphQL request; one that fails is retried in halves.
+BATCH = 40
+# GraphQL requests in flight, and Pages loads in flight for each of them.
+INSPECTORS = 3
+LOADERS = 8
+# Left of the hourly GraphQL allowance for the other jobs in the same run.
+GRAPHQL_RESERVE = 200
 SLICE_SECONDS = 30 * 86400
 TREES = {
     "root": "HEAD:",
@@ -47,17 +58,20 @@ PREFIXES = {
     "scripts": "scripts/",
     "pagesBuild": "build/",
 }
+# Contents have no connections, so they cost little. Counting commits is slow, so
+# it is asked only about repositories that already look like games.
 FIELDS = (
-    "id databaseId isPrivate isFork description stargazerCount forkCount "
-    "templateRepository{owner{login}} "
-    "repositoryTopics(first:20){nodes{topic{name}}} "
-    "defaultBranchRef{target{...on Commit{history{totalCount}}}} "
+    "id databaseId isPrivate templateRepository{owner{login}} "
     'package:object(expression:"HEAD:package.json"){...on Blob{text}} '
     + " ".join(
         f"{alias}:object(expression:{json.dumps(path)})"
         "{...on Tree{entries{name type}}}"
         for alias, path in TREES.items()
     )
+)
+COUNTS = (
+    "id databaseId isPrivate stargazerCount forkCount "
+    "defaultBranchRef{target{...on Commit{history{totalCount}}}}"
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sweep_slices(
@@ -74,17 +88,27 @@ CREATE INDEX IF NOT EXISTS sweep_refresh ON sweep_games(refreshed_at);
 """
 
 
-def inspect(client, node_ids: list[str]) -> dict:
-    """Contents and counts for many repositories in one GraphQL request."""
+def inspect(client, node_ids: list[str], fields: str) -> dict:
+    """Fields of many repositories in one GraphQL request."""
     query = (
-        f"query{{nodes(ids:{json.dumps(node_ids)}){{...on Repository{{{FIELDS}}}}}}}"
+        f"query{{nodes(ids:{json.dumps(node_ids)}){{...on Repository{{{fields}}}}}}}"
     )
-    answer = client.github("/graphql", query=query)
-    failed = [e for e in answer.get("errors") or [] if e.get("type") != "NOT_FOUND"]
-    nodes = (answer.get("data") or {}).get("nodes")
-    if failed or nodes is None:
-        # Never advance past repositories that were not actually looked at.
-        raise CollectorError("GitHub GraphQL did not answer for every repository")
+    try:
+        answer = client.github("/graphql", query=query)
+        errors = answer.get("errors") or []
+        nodes = (answer.get("data") or {}).get("nodes")
+        if nodes is None or any(e.get("type") != "NOT_FOUND" for e in errors):
+            # Never advance past repositories that were not actually looked at.
+            raise CollectorError("GitHub GraphQL did not answer for every repository")
+    except BudgetExpiredError:
+        raise
+    except CollectorError:
+        if len(node_ids) <= 5:
+            raise
+        half = len(node_ids) // 2
+        return inspect(client, node_ids[:half], fields) | inspect(
+            client, node_ids[half:], fields
+        )
     return {node["id"]: node for node in nodes if node}
 
 
@@ -226,7 +250,7 @@ def step_refresh(store, client, config: dict) -> bool:
     ).fetchall()
     if not rows:
         return False
-    nodes = inspect(client, [row["node_id"] for row in rows])
+    nodes = inspect(client, [row["node_id"] for row in rows], COUNTS)
     ready = []
     for row in rows:
         node = nodes.get(row["node_id"])
@@ -284,56 +308,87 @@ def next_slice(store, rules: dict, now: float):
     return next_slice(store, rules, now)
 
 
+def examine(client, rules: dict, items: list[dict]) -> list[tuple]:
+    """The games among some search results, with their counts and loaded pages."""
+    likely = []
+    for offset in range(0, len(items), BATCH):
+        batch = items[offset : offset + BATCH]
+        nodes = inspect(client, [item["node_id"] for item in batch], FIELDS)
+        for item in batch:
+            node = nodes.get(item["node_id"])
+            if not node or course_copy(node, rules):
+                continue
+            repo = compact_repository(item)
+            # The search result already carries the description and topics.
+            node["description"] = repo.get("description")
+            node["repositoryTopics"] = {
+                "nodes": [{"topic": {"name": t}} for t in repo.get("topics") or []]
+            }
+            evidence = game_evidence(repo, node, rules)
+            if evidence:
+                likely.append((item["node_id"], repo, evidence))
+    if not likely:
+        return []
+    counts = inspect(client, [node_id for node_id, _, _ in likely], COUNTS)
+    with ThreadPoolExecutor(LOADERS) as pool:
+        pages = pool.map(lambda found: load_page(client, found[1]), likely)
+        return [
+            (node_id, repo, counts[node_id], evidence, page)
+            for (node_id, repo, evidence), page in zip(likely, pages, strict=True)
+            if page and node_id in counts
+        ]
+
+
 def step_search(store, client, config: dict, *, now: float | None = None) -> bool:
-    """Search one result page, and log the games on it, as one resumable unit."""
+    """Search one creation-date slice and log its games, as one resumable unit."""
     rules = config["sweep"]
     part = next_slice(store, rules, time.time() if now is None else now)
     if part is None:
         return False
     start, end = part["start_second"], part["end_second"]
-    result = client.search(
-        f"stars:<2 fork:false template:false created:{utc_iso(start)}..{utc_iso(end)}",
-        part["page"],
+    query = (
+        f"stars:<2 fork:false template:false created:{utc_iso(start)}..{utc_iso(end)}"
     )
-    total, items = result.get("total_count"), result.get("items")
-    if not isinstance(total, int) or not isinstance(items, list):
-        raise CollectorError("GitHub search returned malformed pagination metadata")
-    if (total > 1000 or result.get("incomplete_results")) and start < end:
-        first, second = split_range(start, end)
-        with store.db:
-            store.db.execute("DELETE FROM sweep_slices WHERE start_second=?", (start,))
-            store.db.executemany(
-                "INSERT INTO sweep_slices(start_second,end_second) VALUES(?,?)",
-                (first, second),
-            )
-        return True
     known = """SELECT 1 FROM sweep_games WHERE id=?1
         UNION SELECT 1 FROM repositories WHERE id=?1 AND site IS NOT NULL"""
-    wanted = [
-        item
-        for item in items
-        if item.get("has_pages")
-        and repository_eligible(item)
-        and not is_excluded(item, None, config)
-        and not store.db.execute(known, (str(item["id"]),)).fetchone()
-    ]
-    games = []
-    for offset in range(0, len(wanted), BATCH):
-        batch = wanted[offset : offset + BATCH]
-        nodes = inspect(client, [item["node_id"] for item in batch])
-        for item in batch:
-            node = nodes.get(item["node_id"])
-            repo = compact_repository(item)
-            if not node or course_copy(node, rules):
-                continue
-            evidence = game_evidence(repo, node, rules)
-            page = load_page(client, repo) if evidence else None
-            if page:
-                games.append((item["node_id"], repo, node, evidence, page))
+    number, last, found = 1, 1, []
+    # Repositories are inspected while the next search page is on its way.
+    with ThreadPoolExecutor(INSPECTORS) as pool:
+        while number <= last:
+            result = client.search(query, number)
+            total, items = result.get("total_count"), result.get("items")
+            if not isinstance(total, int) or not isinstance(items, list):
+                raise CollectorError(
+                    "GitHub search returned malformed pagination metadata"
+                )
+            too_many = total > 1000 or result.get("incomplete_results")
+            if number == 1 and too_many and start < end:
+                first, second = split_range(start, end)
+                with store.db:
+                    store.db.execute(
+                        "DELETE FROM sweep_slices WHERE start_second=?", (start,)
+                    )
+                    store.db.executemany(
+                        "INSERT INTO sweep_slices(start_second,end_second) VALUES(?,?)",
+                        (first, second),
+                    )
+                return True
+            last = -(-min(total, 1000) // PAGE_SIZE)
+            wanted = [
+                item
+                for item in items
+                if item.get("has_pages")
+                and repository_eligible(item)
+                and not is_excluded(item, None, config)
+                and not store.db.execute(known, (str(item["id"]),)).fetchone()
+            ]
+            found.append(pool.submit(examine, client, rules, wanted))
+            number += 1
+        games = [game for future in found for game in future.result()]
     with store.db:
         for node_id, repo, node, evidence, (url, body) in games:
             now_text = utc_iso()
-            store.db.execute(
+            added = store.db.execute(
                 "INSERT OR IGNORE INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)",
                 (
                     str(repo["id"]),
@@ -349,15 +404,16 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
                     now_text,
                 ),
             )
-            if commit_count(node) >= rules["minCommits"]:
+            if added.rowcount and commit_count(node) >= rules["minCommits"]:
                 publish(store, str(repo["id"]), config)
         store.db.execute(
-            "UPDATE sweep_slices SET page=page+1,done=? WHERE start_second=?",
-            (part["page"] * PAGE_SIZE >= min(total, 1000), start),
+            "UPDATE sweep_slices SET done=1 WHERE start_second=?", (start,)
         )
     return True
 
 
 def step_sweep(store, client, config: dict) -> bool:
     store.db.executescript(SCHEMA)
+    if getattr(client, "remaining", {}).get("graphql", 1000) < GRAPHQL_RESERVE:
+        return False
     return step_refresh(store, client, config) or step_search(store, client, config)
