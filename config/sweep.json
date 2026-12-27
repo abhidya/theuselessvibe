@@ -1,5 +1,5 @@
 {
-  "enabled": false,
+  "enabled": true,
   "minCommits": 1000,
   "start": "2008-01-01",
   "lagDays": 90,

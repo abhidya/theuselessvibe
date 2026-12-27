@@ -10,6 +10,8 @@ To replace the saved checkpoint, for example with one rechecked on another machi
 
 ## Change what gets discovered
 
+While `enabled` is set in `config/sweep.json`, discovery is the creation-date sweep described in [DEVELOPMENT.md](DEVELOPMENT.md), and the queries below are not run. Set it to `false` to return to them.
+
 Edit `config/search.json`. Each `phrases` entry is searched separately with `baseQuery`. `discoveryQueries` adds independent topic and alternate-wording searches with the same eligibility constraints; results are deduplicated. Keep phrases explicit and specific enough to reduce matches from unrelated documentation. Appending only `discoveryQueries` to an unfinished scan preserves its existing partitions and accepted sites. Other configuration changes start a new discovery cycle.
 
 Website phrase matching inspects fetched HTML, not canvas pixels or text produced later by JavaScript. The recorded evidence is useful during review, but is not an exhaustive classifier for games.

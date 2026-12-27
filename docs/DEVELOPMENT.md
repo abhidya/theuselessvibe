@@ -31,9 +31,9 @@ Most requests are shared. READMEs for queued page checks arrive twenty to a Grap
 
 **Reachable HTML plus game evidence is not proof of playability.** Counts report the collected snapshot, not an invented 30,000-game inventory. Repository license metadata does not automatically license every image, soundtrack or name.
 
-## Creation-date sweep (off by default)
+## Creation-date sweep
 
-Setting `enabled` in `config/sweep.json` replaces keyword discovery and README page checks with `scripts/sweep.py`:
+With `enabled` set in `config/sweep.json`, the collector replaces keyword discovery and README page checks with `scripts/sweep.py`:
 
 1. Search `stars:<2 fork:false template:false` one creation-date slice at a time, oldest first, staying `lagDays` behind today. A slice over 1,000 results is split; a finished slice is never searched again.
 2. Keep repositories with Pages. In one GraphQL request per 40, read folder names and `package.json`; count commits, stars and forks only for those that look like games. No README is read.
@@ -47,7 +47,7 @@ Smoke test a copy of the database first; it must not be the live checkpoint:
 
 ```bash
 cp .cache/catalog.sqlite /tmp/sweep-test.sqlite
-sed -i 's/"enabled": false/"enabled": true/; s/"2008-01-01"/"2026-09-01"/' config/sweep.json
+sed -i 's/"2008-01-01"/"2026-09-01"/' config/sweep.json
 GITHUB_TOKEN="$(gh auth token)" python3 scripts/collect.py --state /tmp/sweep-test.sqlite --output /tmp/sweep-out --max-seconds 600
 sqlite3 /tmp/sweep-test.sqlite 'select url, commits, evidence from sweep_games limit 40'
 git checkout config/sweep.json
