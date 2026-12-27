@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS sweep_games(
     commits INTEGER NOT NULL, stars INTEGER NOT NULL, forks INTEGER NOT NULL,
     found_at TEXT NOT NULL, refreshed_at TEXT NOT NULL, listed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS sweep_restored(id TEXT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS sweep_refresh ON sweep_games(refreshed_at);
 """
 
@@ -241,6 +242,57 @@ def publish(store, identifier: str, config: dict):
     store.db.execute("UPDATE sweep_games SET listed_at=? WHERE id=?", (now, identifier))
 
 
+def node_ids(client, repos: list[dict]) -> dict:
+    """Node IDs of saved repositories, by name; gone or replaced ones are absent."""
+    aliases = " ".join(
+        f"r{index}: repository(owner:{json.dumps(repo['owner']['login'])},"
+        f"name:{json.dumps(repo['name'])}){{id databaseId}}"
+        for index, repo in enumerate(repos)
+    )
+    answer = client.github("/graphql", query=f"query{{{aliases}}}")
+    data, errors = answer.get("data"), answer.get("errors") or []
+    if data is None or any(e.get("type") != "NOT_FOUND" for e in errors):
+        raise CollectorError("GitHub GraphQL did not answer for every repository")
+    found = {}
+    for index, repo in enumerate(repos):
+        node = data.get(f"r{index}")
+        if node and str(node["databaseId"]) == str(repo["id"]):
+            found[str(repo["id"])] = node["id"]
+    return found
+
+
+def step_restore(store, client, config: dict) -> bool:
+    """Re-check formerly listed games; list those that pass, whatever their size."""
+    done = {row[0] for row in store.db.execute("SELECT id FROM sweep_restored")}
+    batch = [i for i in config["sweep"].get("restoreIds", []) if i not in done][:BATCH]
+    if not batch:
+        return False
+    repos = []
+    for identifier in batch:
+        row = store.db.execute(
+            "SELECT payload FROM repositories WHERE id=? AND site IS NULL",
+            (identifier,),
+        ).fetchone()
+        if row:
+            repo = json.loads(row["payload"])
+            if not is_excluded(repo, None, config):
+                repos.append(repo)
+    ids = node_ids(client, repos) if repos else {}
+    items = [
+        repo | {"node_id": ids[str(repo["id"])]}
+        for repo in repos
+        if str(repo["id"]) in ids
+    ]
+    games = examine(client, config["sweep"], items)
+    with store.db:
+        for game in games:
+            publish(store, log_game(store, *game), config)
+        store.db.executemany(
+            "INSERT OR IGNORE INTO sweep_restored VALUES(?)", [(i,) for i in batch]
+        )
+    return True
+
+
 def step_refresh(store, client, config: dict) -> bool:
     """Recount logged games by ID; list those that have reached the minimum."""
     rules = config["sweep"]
@@ -339,6 +391,29 @@ def examine(client, rules: dict, items: list[dict]) -> list[tuple]:
         ]
 
 
+def log_game(store, node_id, repo, node, evidence, page) -> str:
+    """Record a game once; returns its repository ID."""
+    url, body = page
+    now = utc_iso()
+    store.db.execute(
+        "INSERT OR IGNORE INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)",
+        (
+            str(repo["id"]),
+            node_id,
+            json_text(repo),
+            url,
+            json_text(evidence),
+            hashlib.sha256(body.encode()).hexdigest(),
+            commit_count(node),
+            node["stargazerCount"],
+            node["forkCount"],
+            now,
+            now,
+        ),
+    )
+    return str(repo["id"])
+
+
 def step_search(store, client, config: dict, *, now: float | None = None) -> bool:
     """Search one creation-date slice and log its games, as one resumable unit."""
     rules = config["sweep"]
@@ -386,26 +461,13 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
             number += 1
         games = [game for future in found for game in future.result()]
     with store.db:
-        for node_id, repo, node, evidence, (url, body) in games:
-            now_text = utc_iso()
-            added = store.db.execute(
-                "INSERT OR IGNORE INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)",
-                (
-                    str(repo["id"]),
-                    node_id,
-                    json_text(repo),
-                    url,
-                    json_text(evidence),
-                    hashlib.sha256(body.encode()).hexdigest(),
-                    commit_count(node),
-                    node["stargazerCount"],
-                    node["forkCount"],
-                    now_text,
-                    now_text,
-                ),
-            )
-            if added.rowcount and commit_count(node) >= rules["minCommits"]:
-                publish(store, str(repo["id"]), config)
+        for game in games:
+            new = not store.db.execute(
+                "SELECT 1 FROM sweep_games WHERE id=?", (str(game[1]["id"]),)
+            ).fetchone()
+            identifier = log_game(store, *game)
+            if new and commit_count(game[2]) >= rules["minCommits"]:
+                publish(store, identifier, config)
         store.db.execute(
             "UPDATE sweep_slices SET done=1 WHERE start_second=?", (start,)
         )
@@ -416,4 +478,8 @@ def step_sweep(store, client, config: dict) -> bool:
     store.db.executescript(SCHEMA)
     if getattr(client, "remaining", {}).get("graphql", 1000) < GRAPHQL_RESERVE:
         return False
-    return step_refresh(store, client, config) or step_search(store, client, config)
+    return (
+        step_restore(store, client, config)
+        or step_refresh(store, client, config)
+        or step_search(store, client, config)
+    )

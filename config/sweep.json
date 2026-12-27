@@ -4,6 +4,7 @@
   "start": "2008-01-01",
   "lagDays": 90,
   "refreshDays": 30,
+  "restore": "restore.json",
   "files": [
     "(^|/)[^/]*\\.pck$",
     "(^|/)Build/[^/]*\\.loader\\.js$",

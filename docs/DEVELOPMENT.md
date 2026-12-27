@@ -41,6 +41,8 @@ With `enabled` set in `config/sweep.json`, the collector replaces keyword discov
 4. Its page must load. Every such game is logged; those with `minCommits` or more are listed.
 5. Every `refreshDays`, commit, star and fork counts of logged games are refreshed by ID, and games that reached the minimum are listed.
 
+Before searching, the sweep re-checks once each repository named in `config/restore.json` (listed on 2026-12-24, then delisted by the README rule) and lists those that pass, with no commit minimum.
+
 Existing listings stay, but their pages are no longer rechecked while the sweep is on. On the 251 hand-labeled games and non-games in `tests/validation` (file names fetched 2026-12-27), the check matched 103 of 119 games and 20 of 132 non-games.
 
 Smoke test a copy of the database first; it must not be the live checkpoint:

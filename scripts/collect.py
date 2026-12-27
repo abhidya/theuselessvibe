@@ -198,6 +198,9 @@ def load_config(path: Path) -> dict:
     if sweep_path.exists():
         sweep = json.loads(sweep_path.read_text(encoding="utf-8"))
         if sweep.get("enabled"):
+            if sweep.get("restore"):
+                restore = path.parent / sweep["restore"]
+                sweep["restoreIds"] = json.loads(restore.read_text("utf-8"))["ids"]
             config["sweep"] = sweep
     return config
 
