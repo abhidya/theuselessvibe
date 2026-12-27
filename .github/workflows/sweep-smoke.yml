@@ -1,0 +1,51 @@
+# Temporary: remove once the sweep has been smoke tested.
+name: Sweep smoke test
+
+on:
+  push:
+    branches: [claude/youthful-hopper-v3cjyg]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Copy the latest checkpoint
+        run: |
+          mkdir -p .cache
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=catalog-checkpoint&per_page=100" --jq '[.artifacts[] | select(.expired == false) | select(.workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .workflow_run.id')
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name catalog-checkpoint --dir .cache
+      - name: Restore on a copy of the database
+        run: |
+          python3 - <<'PY'
+          import sys, time
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import os, sweep
+          from collect import Store, load_config
+          from http_client import Budget, BudgetExpiredError, HttpClient
+          config = load_config(Path("config/search.json"))
+          store = Store(Path(".cache/catalog.sqlite")); store.start(config)
+          store.db.executescript(sweep.SCHEMA)
+          client = HttpClient(Budget(2400), os.environ["GITHUB_TOKEN"])
+          before, started = len(store.sites()), time.time()
+          try:
+              while sweep.step_restore(store, client, config):
+                  pass
+          except BudgetExpiredError as error:
+              print(error)
+          done = store.db.execute("select count(*) from sweep_restored").fetchone()[0]
+          sub = store.db.execute("select site is not null from repositories where id='1373872422'").fetchone()[0]
+          print(f"::notice title=restore::checked={done} listed_before={before} listed_after={len(store.sites())} submarine_explorer={sub} seconds={time.time()-started:.0f}")
+          PY
