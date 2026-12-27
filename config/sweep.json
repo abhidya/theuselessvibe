@@ -3,7 +3,6 @@
   "minCommits": 1000,
   "start": "2008-01-01",
   "lagDays": 90,
-  "minSizeKb": 1000,
   "refreshDays": 30,
   "files": [
     "(^|/)[^/]*\\.pck$",
@@ -93,7 +92,10 @@
     "(^|/)sprites/$",
     "(^|/)spritesheets/$",
     "(^|/)tilemaps/$",
-    "(^|/)tilesets/$"
+    "(^|/)tilesets/$",
+    "^src/games?/$",
+    "^(game|levels|scenes|enemies)/$",
+    "^(src/|js/|scripts/)?game[\\w-]*\\.(js|ts)$"
   ],
   "packages": [
     "phaser",
@@ -445,7 +447,6 @@
     "snake",
     "tetris",
     "pong",
-    "breakout",
     "arkanoid",
     "pacman",
     "minesweeper",

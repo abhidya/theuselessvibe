@@ -43,6 +43,20 @@ def node(commits, *files, **changes):
     } | changes
 
 
+class EvidenceTest(unittest.TestCase):
+    def test_game_folders_and_scripts_count_without_any_game_word(self):
+        for alias, name, kind in (
+            ("src", "game", "tree"),
+            ("src", "game.ts", "blob"),
+            ("root", "levels", "tree"),
+        ):
+            with self.subTest(name=name):
+                found = node(1, **{alias: {"entries": [{"name": name, "type": kind}]}})
+                self.assertTrue(game_evidence({"name": "x"}, found, RULES))
+        other = node(1, src={"entries": [{"name": "gamepad.css", "type": "blob"}]})
+        self.assertEqual(game_evidence({"name": "asx-breakout"}, other, RULES), [])
+
+
 class Client:
     def __init__(self, items=(), nodes=None, total=None):
         self.items, self.nodes = list(items), nodes or {}
