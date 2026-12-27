@@ -1,0 +1,165 @@
+"""Creation-date sweep: log every game once, list by commits, refresh by ID."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from collect import Store, export, load_config
+from store import utc_iso
+from sweep import SCHEMA, course_copy, game_evidence, step_refresh, step_search
+
+ROOT = Path(__file__).resolve().parents[1]
+
+RULES = json.loads((ROOT / "config/sweep.json").read_text(encoding="utf-8"))
+RULES |= {"start": "2020-01-01", "lagDays": 0}
+NOW = 1_577_836_800 + 40 * 86400  # 2020-02-10
+
+
+def item(identifier, **changes):
+    return {
+        "id": identifier,
+        "node_id": f"N{identifier}",
+        "name": f"thing{identifier}",
+        "full_name": f"alice/thing{identifier}",
+        "owner": {"login": "alice"},
+        "fork": False,
+        "private": False,
+        "has_pages": True,
+        "stargazers_count": 1,
+        "created_at": "2020-01-02T00:00:00Z",
+    } | changes
+
+
+def node(commits, *files, **changes):
+    return {
+        "isPrivate": False,
+        "stargazerCount": 1,
+        "forkCount": 0,
+        "defaultBranchRef": {"target": {"history": {"totalCount": commits}}},
+        "root": {"entries": [{"name": f, "type": "blob"} for f in files]},
+    } | changes
+
+
+class Client:
+    def __init__(self, items=(), nodes=None, total=None):
+        self.items, self.nodes = list(items), nodes or {}
+        self.total = len(self.items) if total is None else total
+        self.queries = []
+
+    def search(self, query, page):
+        self.queries.append((query, page))
+        return {"total_count": self.total, "items": self.items}
+
+    def github(self, _path, *, query):
+        wanted = json.loads(query[query.index("[") : query.index("]") + 1])
+        return {
+            "data": {
+                "nodes": [
+                    self.nodes[n] | {"id": n} if n in self.nodes else None
+                    for n in wanted
+                ]
+            }
+        }
+
+    def page(self, url, _repo):
+        return None if "thing4" in url else (url, f"<canvas>{url}</canvas>")
+
+
+class SweepTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.config = load_config(ROOT / "config/search.json") | {"sweep": RULES}
+        self.store = Store(Path(self.directory.name) / "s.sqlite")
+        self.addCleanup(self.store.db.close)
+        self.store.start(self.config)
+        self.store.db.executescript(SCHEMA)
+
+    def rows(self, sql):
+        return [tuple(r) for r in self.store.db.execute(sql)]
+
+    def test_logs_every_game_and_lists_only_those_with_enough_commits(self):
+        client = Client(
+            [
+                item(1),
+                item(2),
+                item(3),
+                item(4),
+                item(5, has_pages=False),
+            ],
+            {
+                "N1": node(1500, "project.godot"),
+                "N2": node(20, "phaser.min.js"),
+                "N3": node(5000, "index.html"),  # nothing says it is a game
+                "N4": node(5000, "game.pck"),  # its page does not load
+            },
+        )
+        self.assertTrue(step_search(self.store, client, self.config, now=NOW))
+        self.assertEqual(
+            self.rows("SELECT id,commits FROM sweep_games ORDER BY id"),
+            [("1", 1500), ("2", 20)],
+        )
+        self.assertEqual([s["id"] for s in self.store.sites()], ["1"])
+        manifest = export(self.store, self.config, Path(self.directory.name) / "out")
+        self.assertEqual(manifest["eligibleSites"], 1)
+
+    def test_a_finished_slice_is_never_searched_again(self):
+        client = Client()
+        while step_search(self.store, client, self.config, now=NOW):
+            pass
+        ranges = [query.split("created:")[1] for query, _ in client.queries]
+        self.assertEqual(len(ranges), len(set(ranges)))
+        self.assertEqual(ranges[0].split("..")[0], "2020-01-01T00:00:00Z")
+        searched = len(client.queries)
+        self.assertFalse(step_search(self.store, client, self.config, now=NOW))
+        self.assertEqual(len(client.queries), searched)
+
+    def test_splits_a_slice_over_the_search_limit(self):
+        step_search(self.store, Client(total=1001), self.config, now=NOW)
+        slices = self.rows("SELECT start_second,end_second,done FROM sweep_slices")
+        self.assertEqual(len(slices), 2)
+        self.assertEqual(slices[0][1] + 1, slices[1][0])
+
+    def test_refresh_lists_a_game_once_it_has_enough_commits(self):
+        client = Client([item(2)], {"N2": node(20, "phaser.js")})
+        step_search(self.store, client, self.config, now=NOW)
+        self.assertFalse(step_refresh(self.store, client, self.config))
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE sweep_games SET refreshed_at=?", (utc_iso(0),)
+            )
+        client.nodes = {
+            "N2": node(1200, stargazerCount=7, forkCount=3),
+        }
+        self.assertTrue(step_refresh(self.store, client, self.config))
+        self.assertEqual(
+            self.rows("SELECT commits,stars,forks FROM sweep_games"), [(1200, 7, 3)]
+        )
+        self.assertEqual(
+            [(s["id"], s["stars"]) for s in self.store.sites()], [("2", 7)]
+        )
+
+    def test_evidence_and_course_copies(self):
+        package = {"text": '{"dependencies":{"kaplay":"1"}}'}
+        for repo, contents, expected in (
+            ("x", node(1, package=package), "package"),
+            (
+                "x",
+                node(1, build={"entries": [{"name": "a.loader.js", "type": "blob"}]}),
+                "file",
+            ),
+            ("SnakeGame", node(1), "metadata"),
+            ("x", node(1, "three.min.js", "gameplay.md"), None),
+        ):
+            found = game_evidence({"name": repo}, contents, RULES)
+            self.assertEqual(found[0]["source"] if found else None, expected, repo)
+        template = {"templateRepository": {"owner": {"login": "Skills"}}}
+        self.assertTrue(course_copy({"name": "x"}, template, RULES))
+        self.assertTrue(course_copy({"name": "release-based-workflow"}, {}, RULES))
+
+
+if __name__ == "__main__":
+    unittest.main()

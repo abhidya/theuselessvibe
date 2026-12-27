@@ -280,6 +280,8 @@ class Store:
         search_config = {
             key: value for key, value in config.items() if key != "exclusions"
         }
+        if self.scan and config.get("sweep"):
+            return  # The sweep keeps its own cursor; keyword scans stay as they are.
         last = None  # When the scan before this one began, if this one adds to it.
         config_hash = hashlib.sha256(json_text(search_config).encode()).hexdigest()
         old_hash = self.get("configHash")

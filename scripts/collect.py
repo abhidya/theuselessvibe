@@ -65,6 +65,7 @@ from store import (
     utc_iso,
     valid_stars,
 )
+from sweep import step_sweep
 
 __all__ = [
     "ATTRIBUTION_SCOPE",
@@ -193,6 +194,11 @@ def load_config(path: Path) -> dict:
         ):
             raise CollectorError(f"exclusions.json {key} must be an array of strings")
     config["exclusions"] = exclusions
+    sweep_path = path.parent / "sweep.json"
+    if sweep_path.exists():
+        sweep = json.loads(sweep_path.read_text(encoding="utf-8"))
+        if sweep.get("enabled"):
+            config["sweep"] = sweep
     return config
 
 
@@ -1072,6 +1078,11 @@ def step_collection(store: Store, client: HttpClient, config: dict) -> bool:
         "discover",
         "attribution",
     ]
+    if config.get("sweep"):
+        # The sweep replaces keyword discovery and README page checks.
+        actions["sweep"] = lambda: step_sweep(store, client, config)
+        lanes = ("sweep",) * 8 + ("metadata", "stars", "attribution")
+        order = [lanes[turn % len(lanes)], "sweep", "stars", "metadata", "attribution"]
     return any(actions[lane]() for lane in dict.fromkeys(order))
 
 
