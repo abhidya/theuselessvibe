@@ -16,13 +16,14 @@ from sweep import (
     game_evidence,
     inspect,
     step_refresh,
+    step_restore,
     step_search,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 
 RULES = json.loads((ROOT / "config/sweep.json").read_text(encoding="utf-8"))
-RULES |= {"start": "2020-01-01", "lagDays": 0}
+RULES |= {"start": "2020-01-01", "lagDays": 0, "restoreIds": []}
 NOW = 1_577_836_800 + 40 * 86400  # 2020-02-10
 
 
@@ -162,6 +163,25 @@ class SweepTests(unittest.TestCase):
         ids = [f"N{n}" for n in range(12)]
         nodes = {i: node(1) for i in ids}
         self.assertEqual(set(inspect(Limited(nodes=nodes), ids, FIELDS)), set(ids))
+
+    def test_restores_formerly_listed_games_whatever_their_commit_count(self):
+        class Named(Client):
+            def github(self, path, *, query):
+                if "repository(owner:" not in query:
+                    return super().github(path, query=query)
+                return {"data": {"r0": {"id": "N7", "databaseId": 7}}}
+
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO repositories(id,full_name,payload,updated_at,seen_scan,"
+                "outcome) VALUES('7','alice/thing7',?,'',0,'delisted')",
+                (json.dumps(item(7)),),
+            )
+        config = self.config | {"sweep": RULES | {"restoreIds": ["7", "8"]}}
+        client = Named(nodes={"N7": node(3, "game.pck")})
+        self.assertTrue(step_restore(self.store, client, config))
+        self.assertEqual([s["id"] for s in self.store.sites()], ["7"])
+        self.assertFalse(step_restore(self.store, client, config))
 
     def test_refresh_lists_a_game_once_it_has_enough_commits(self):
         client = Client([item(2)], {"N2": node(20, "phaser.js")})
