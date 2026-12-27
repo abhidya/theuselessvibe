@@ -32,6 +32,9 @@ TREES = {
     "docs": "HEAD:docs",
     "build": "HEAD:Build",
     "public": "HEAD:public",
+    "src": "HEAD:src",
+    "js": "HEAD:js",
+    "scripts": "HEAD:scripts",
     "pages": "gh-pages:",
     "pagesBuild": "gh-pages:Build",
 }
@@ -39,6 +42,9 @@ PREFIXES = {
     "docs": "docs/",
     "build": "build/",
     "public": "public/",
+    "src": "src/",
+    "js": "js/",
+    "scripts": "scripts/",
     "pagesBuild": "build/",
 }
 FIELDS = (
@@ -286,8 +292,7 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
         return False
     start, end = part["start_second"], part["end_second"]
     result = client.search(
-        f"stars:<2 fork:false template:false size:>={rules['minSizeKb']} "
-        f"created:{utc_iso(start)}..{utc_iso(end)}",
+        f"stars:<2 fork:false template:false created:{utc_iso(start)}..{utc_iso(end)}",
         part["page"],
     )
     total, items = result.get("total_count"), result.get("items")

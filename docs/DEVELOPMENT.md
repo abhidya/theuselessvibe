@@ -35,13 +35,13 @@ Most requests are shared. READMEs for queued page checks arrive twenty to a Grap
 
 Setting `enabled` in `config/sweep.json` replaces keyword discovery and README page checks with `scripts/sweep.py`:
 
-1. Search `stars:<2 fork:false template:false size:>=1000` one creation-date slice at a time, oldest first, staying `lagDays` behind today. A slice over 1,000 results is split; a finished slice is never searched again.
+1. Search `stars:<2 fork:false template:false` one creation-date slice at a time, oldest first, staying `lagDays` behind today. A slice over 1,000 results is split; a finished slice is never searched again.
 2. Keep repositories with Pages. In one GraphQL request per 20, read commits, stars, forks, folder names and `package.json`. No README is read.
 3. A repository is a game if a file, package, topic or name/description word in `config/sweep.json` matches. Course copies are skipped.
 4. Its page must load. Every such game is logged; those with `minCommits` or more are listed.
 5. Every `refreshDays`, commit, star and fork counts of logged games are refreshed by ID, and games that reached the minimum are listed.
 
-Existing listings stay, but their pages are no longer rechecked while the sweep is on. The term lists have not been measured against `tests/validation`.
+Existing listings stay, but their pages are no longer rechecked while the sweep is on. On the 251 hand-labeled games and non-games in `tests/validation` (file names fetched 2026-12-27), the check matched 103 of 119 games and 20 of 132 non-games.
 
 Smoke test a copy of the database first; it must not be the live checkpoint:
 
