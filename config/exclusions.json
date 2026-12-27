@@ -1,4 +1,22 @@
 {
   "repositories": [],
-  "urls": []
+  "urls": [],
+  "courseRepos": [
+    "github-games-",
+    "reviewing-a-pull-request",
+    "release-based-workflow",
+    "git-troubleshooting",
+    "introduction-to-github",
+    "hello-github-actions",
+    "communicate-using-markdown",
+    "resolve-merge-conflicts",
+    "code-with-codespaces",
+    "skills-release-based-workflow",
+    "skills-review-pull-requests"
+  ],
+  "courseDescriptions": [
+    "A fun way to learn about git",
+    "A fun way to learn about Git and GitHub",
+    "Exercise: "
+  ]
 }

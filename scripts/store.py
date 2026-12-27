@@ -51,13 +51,24 @@ def exclusion_url(url: str) -> str:
         return url.strip()
 
 
+def course_exercise(repo: dict, exclusions: dict) -> bool:
+    """A student's copy of a GitHub training exercise, not their own game."""
+    name = str(repo.get("name") or "").casefold()
+    description = str(repo.get("description") or "")
+    return name.startswith(tuple(exclusions.get("courseRepos", []))) or (
+        description.startswith(tuple(exclusions.get("courseDescriptions", [])))
+    )
+
+
 def is_excluded(repo: dict, url: str | None, config: dict) -> bool:
     exclusions = config.get("exclusions", {})
     names = {
         value.strip().strip("/").casefold()
         for value in exclusions.get("repositories", [])
     }
-    if str(repo.get("full_name") or "").casefold() in names:
+    if str(repo.get("full_name") or "").casefold() in names or course_exercise(
+        repo, exclusions
+    ):
         return True
     return bool(
         url
@@ -280,6 +291,8 @@ class Store:
         search_config = {
             key: value for key, value in config.items() if key != "exclusions"
         }
+        if self.scan and config.get("sweep"):
+            return  # The sweep keeps its own cursor; keyword scans stay as they are.
         last = None  # When the scan before this one began, if this one adds to it.
         config_hash = hashlib.sha256(json_text(search_config).encode()).hexdigest()
         old_hash = self.get("configHash")
@@ -777,15 +790,17 @@ class Store:
             for value in exclusions.get("repositories", [])
         }
         urls = {exclusion_url(value) for value in exclusions.get("urls", [])}
-        if not names and not urls:
+        if not any(exclusions.values()):
             return
         removals = []
         for row in self.db.execute("SELECT id,payload,site FROM repositories"):
             repo = json.loads(row["payload"])
             site = json.loads(row["site"]) if row["site"] else None
             url = site.get("url") if site else None
-            if str(repo.get("full_name") or "").casefold() in names or (
-                url and exclusion_url(url) in urls
+            if (
+                str(repo.get("full_name") or "").casefold() in names
+                or (url and exclusion_url(url) in urls)
+                or course_exercise(repo, exclusions)
             ):
                 removals.append((self.scan, row["id"]))
         if not removals:

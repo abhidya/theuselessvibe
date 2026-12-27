@@ -31,6 +31,28 @@ Most requests are shared. READMEs for queued page checks arrive twenty to a Grap
 
 **Reachable HTML plus game evidence is not proof of playability.** Counts report the collected snapshot, not an invented 30,000-game inventory. Repository license metadata does not automatically license every image, soundtrack or name.
 
+## Creation-date sweep (off by default)
+
+Setting `enabled` in `config/sweep.json` replaces keyword discovery and README page checks with `scripts/sweep.py`:
+
+1. Search `stars:<2 fork:false template:false size:>=1000` one creation-date slice at a time, oldest first, staying `lagDays` behind today. A slice over 1,000 results is split; a finished slice is never searched again.
+2. Keep repositories with Pages. In one GraphQL request per 20, read commits, stars, forks, folder names and `package.json`. No README is read.
+3. A repository is a game if a file, package, topic or name/description word in `config/sweep.json` matches. Course copies are skipped.
+4. Its page must load. Every such game is logged; those with `minCommits` or more are listed.
+5. Every `refreshDays`, commit, star and fork counts of logged games are refreshed by ID, and games that reached the minimum are listed.
+
+Existing listings stay, but their pages are no longer rechecked while the sweep is on. The term lists have not been measured against `tests/validation`.
+
+Smoke test a copy of the database first; it must not be the live checkpoint:
+
+```bash
+cp .cache/catalog.sqlite /tmp/sweep-test.sqlite
+sed -i 's/"enabled": false/"enabled": true/; s/"2008-01-01"/"2026-09-01"/' config/sweep.json
+GITHUB_TOKEN="$(gh auth token)" python3 scripts/collect.py --state /tmp/sweep-test.sqlite --output /tmp/sweep-out --max-seconds 600
+sqlite3 /tmp/sweep-test.sqlite 'select url, commits, evidence from sweep_games limit 40'
+git checkout config/sweep.json
+```
+
 ## Popularity and admitted games
 
 The 0–1 star filter applies when a game first enters the collection. Games can stay after they gain stars. Independent, checkpointed GitHub repository checks refresh their current star counts and repository eligibility, even when they no longer appear in low-star search results. Exclusions and current eligibility checks still apply.
