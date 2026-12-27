@@ -187,7 +187,7 @@ def load_config(path: Path) -> dict:
         if exclusions_path.exists()
         else {}
     )
-    for key in ("repositories", "urls"):
+    for key in ("repositories", "urls", "courseRepos", "courseDescriptions"):
         values = exclusions.get(key, [])
         if not isinstance(values, list) or not all(
             isinstance(value, str) for value in values

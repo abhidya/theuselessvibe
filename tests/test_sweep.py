@@ -157,11 +157,22 @@ class SweepTests(unittest.TestCase):
             found = game_evidence({"name": repo}, contents, RULES)
             self.assertEqual(found[0]["source"] if found else None, expected, repo)
         template = {"templateRepository": {"owner": {"login": "Skills"}}}
-        self.assertTrue(course_copy({"name": "x"}, template, RULES))
-        self.assertTrue(course_copy({"name": "release-based-workflow"}, {}, RULES))
-        described = {"description": "A fun way to learn about git troubleshooting."}
-        self.assertTrue(course_copy({"name": "x"}, described, RULES))
-        self.assertFalse(course_copy({"name": "x"}, {}, RULES))
+        self.assertTrue(course_copy(template, RULES))
+        self.assertFalse(course_copy({}, RULES))
+
+    def test_course_exercises_leave_the_listed_catalog(self):
+        client = Client(
+            [item(1), item(2)],
+            {"N1": node(1500, "a.pck")} | {"N2": node(1500, "b.pck")},
+        )
+        step_search(self.store, client, self.config, now=NOW)
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE repositories SET payload=json_set(payload,'$.name',"
+                "'release-based-workflow') WHERE id='1'"
+            )
+        self.store.apply_exclusions(self.config)
+        self.assertEqual([s["id"] for s in self.store.sites()], ["2"])
 
 
 if __name__ == "__main__":

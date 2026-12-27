@@ -142,18 +142,10 @@ def game_evidence(repo: dict, node: dict, rules: dict) -> list[dict]:
     return found[:6]
 
 
-def course_copy(repo: dict, node: dict, rules: dict) -> bool:
-    template = ((node.get("templateRepository") or {}).get("owner") or {}).get(
-        "login", ""
-    )
-    name = (repo.get("name") or "").casefold()
-    return (
-        template.casefold() in rules["courseOwners"]
-        or name.startswith(tuple(rules["courseRepos"]))
-        or (node.get("description") or "").startswith(
-            tuple(rules["courseDescriptions"])
-        )
-    )
+def course_copy(node: dict, rules: dict) -> bool:
+    """Made from a course owner's template; names are in exclusions.json."""
+    template = (node.get("templateRepository") or {}).get("owner") or {}
+    return str(template.get("login", "")).casefold() in rules["courseOwners"]
 
 
 def load_page(client, repo: dict) -> tuple[str, str] | None:
@@ -327,7 +319,7 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
         for item in batch:
             node = nodes.get(item["node_id"])
             repo = compact_repository(item)
-            if not node or course_copy(repo, node, rules):
+            if not node or course_copy(node, rules):
                 continue
             evidence = game_evidence(repo, node, rules)
             page = load_page(client, repo) if evidence else None

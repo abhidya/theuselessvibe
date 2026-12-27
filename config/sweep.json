@@ -633,25 +633,5 @@
     "skills-dev",
     "theodinproject",
     "udacity"
-  ],
-  "courseRepos": [
-    "code-with-codespaces",
-    "communicate-using-markdown",
-    "git-troubleshooting",
-    "github-games-",
-    "hello-github-actions",
-    "introduction-to-github",
-    "release-based-workflow",
-    "resolve-merge-conflicts",
-    "reviewing-a-pull-request",
-    "skills-",
-    "skills-release-based-workflow",
-    "skills-review-pull-requests"
-  ],
-  "courseDescriptions": [
-    "A fun way to learn about git",
-    "A fun way to learn about Git and GitHub",
-    "Exercise: ",
-    "My clone repository"
   ]
 }
