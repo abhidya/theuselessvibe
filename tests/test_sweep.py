@@ -9,7 +9,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from collect import Store, export, load_config
 from store import utc_iso
-from sweep import SCHEMA, course_copy, game_evidence, step_refresh, step_search
+from sweep import (
+    FIELDS,
+    SCHEMA,
+    course_copy,
+    game_evidence,
+    inspect,
+    step_refresh,
+    step_search,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -136,6 +144,24 @@ class SweepTests(unittest.TestCase):
         slices = self.rows("SELECT start_second,end_second,done FROM sweep_slices")
         self.assertEqual(len(slices), 2)
         self.assertEqual(slices[0][1] + 1, slices[1][0])
+
+    def test_reads_every_page_of_a_slice_before_finishing_it(self):
+        client = Client(total=250)
+        step_search(self.store, client, self.config, now=NOW)
+        self.assertEqual([page for _, page in client.queries], [1, 2, 3])
+        self.assertEqual(self.rows("SELECT done FROM sweep_slices"), [(1,)])
+
+    def test_a_failing_batch_is_retried_in_halves(self):
+        class Limited(Client):
+            def github(self, path, *, query):
+                wanted = json.loads(query[query.index("[") : query.index("]") + 1])
+                if len(wanted) > 5:
+                    return {"errors": [{"type": "TIMEOUT"}], "data": None}
+                return super().github(path, query=query)
+
+        ids = [f"N{n}" for n in range(12)]
+        nodes = {i: node(1) for i in ids}
+        self.assertEqual(set(inspect(Limited(nodes=nodes), ids, FIELDS)), set(ids))
 
     def test_refresh_lists_a_game_once_it_has_enough_commits(self):
         client = Client([item(2)], {"N2": node(20, "phaser.js")})
