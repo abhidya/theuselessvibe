@@ -1,5 +1,6 @@
 """Collection regressions: coverage honesty, ownership, resumption, removals."""
 
+import gzip
 import io
 import json
 import sys
@@ -750,6 +751,104 @@ class HTTPBoundaryTests(unittest.TestCase):
         self.assertIsNone(client.page("https://alice1.github.io/game/", repository()))
         self.assertEqual(waits, [2, 2, 2])
         self.assertEqual(client.not_before, {})
+
+    def test_gzip_responses_are_requested_and_decompressed(self):
+        client = HttpClient(Budget(60), timeout=1)
+        payload = json.dumps({"ok": True, "padding": "x" * 2048}).encode()
+        client.opener = Opener(
+            [Response(200, {"Content-Encoding": "gzip"}, gzip.compress(payload))]
+        )
+        self.assertEqual(client.github("/repos/alice1/game"), json.loads(payload))
+        self.assertEqual(client.opener.calls[0].get_header("Accept-encoding"), "gzip")
+
+        html = "<canvas></canvas>" + ("<!-- pad -->" * 100)
+        client.opener = Opener(
+            [
+                Response(
+                    200,
+                    {"Content-Type": "text/html", "Content-Encoding": "gzip"},
+                    gzip.compress(html.encode()),
+                )
+            ]
+        )
+        self.assertEqual(
+            client.page("https://alice1.github.io/game/", repository()),
+            ("https://alice1.github.io/game/", html),
+        )
+
+    def test_gzip_response_enforces_decompressed_size_limit(self):
+        client = HttpClient(Budget(60), timeout=1)
+        bomb = gzip.compress(b"A" * (1024 * 1024 + 1))
+        client.opener = Opener([Response(200, {"Content-Encoding": "gzip"}, bomb)])
+        with self.assertRaises(ResponseTooLargeError):
+            client.github("/repos/alice1/game/readme", raw=True)
+
+        client.opener = Opener(
+            [
+                Response(
+                    200,
+                    {"Content-Type": "text/html", "Content-Encoding": "gzip"},
+                    gzip.compress(b"B" * (256 * 1024 + 50)),
+                )
+            ]
+        )
+        fetched = client.page("https://alice1.github.io/game/", repository())
+        self.assertIsNotNone(fetched)
+        self.assertEqual(len(fetched[1]), 256 * 1024)
+
+    def test_malformed_or_truncated_gzip_fails_explicitly(self):
+        client = HttpClient(Budget(60), timeout=1)
+        client.opener = Opener(
+            [Response(200, {"Content-Encoding": "gzip"}, b"not-gzip")]
+        )
+        with self.assertRaises(CollectorError):
+            client.github("/repos/alice1/game")
+
+        truncated = gzip.compress(b'{"ok":true}')[:-4]
+        client.opener = Opener([Response(200, {"Content-Encoding": "gzip"}, truncated)])
+        with self.assertRaises(CollectorError):
+            client.github("/repos/alice1/game")
+
+        client.opener = Opener(
+            [
+                Response(
+                    200,
+                    {"Content-Type": "text/html", "Content-Encoding": "gzip"},
+                    b"not-gzip",
+                )
+            ]
+        )
+        self.assertIsNone(client.page("https://alice1.github.io/game/", repository()))
+
+    def test_gzip_403_preserves_blocked_and_rate_limit_detection(self):
+        client = HttpClient(Budget(5), timeout=1)
+        client.opener = Opener(
+            [
+                Response(
+                    403,
+                    {"Content-Encoding": "gzip"},
+                    gzip.compress(b'{"message":"Repository access blocked"}'),
+                )
+            ]
+        )
+        with self.assertRaises(HttpError) as raised:
+            client.github("/repos/alice1/game")
+        self.assertEqual(raised.exception.status, 451)
+
+        client = HttpClient(Budget(5), timeout=1)
+        client.opener = Opener(
+            [
+                Response(
+                    403,
+                    {"Content-Encoding": "gzip"},
+                    gzip.compress(
+                        b'{"message":"You have exceeded a secondary rate limit"}'
+                    ),
+                )
+            ]
+        )
+        with self.assertRaises(BudgetExpiredError):
+            client.github("/repos/alice1/game/issues")
 
 
 if __name__ == "__main__":
