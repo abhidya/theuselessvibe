@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from collect import PAGE_SIZE, Store, export, load_config
+from http_client import CollectorError
 from store import utc_iso
 from sweep import (
     FIELDS,
@@ -196,6 +197,24 @@ class SweepTests(unittest.TestCase):
         step_search(resumed, Client(), self.config, now=NOW)
         self.assertEqual(self.rows(sql), [(1,), (1,)])
 
+    def test_incomplete_lookup_leaves_slice_pending_across_reconnect(self):
+        class Broken(Client):
+            def github(self, path, *, query):
+                return {"data": {"nodes": reply}}
+
+        for reply in ([], [{"id": "other"}], [None, None], [{}]):
+            with self.subTest(reply=reply), self.assertRaises(CollectorError):
+                step_search(self.store, Broken([item(7)]), self.config, now=NOW)
+            self.assertEqual(self.rows("SELECT done FROM sweep_slices"), [(0,)])
+        self.assertEqual(inspect(Client(), ["N7"], FIELDS), {})
+        resumed = Store(Path(self.directory.name) / "s.sqlite")
+        self.addCleanup(resumed.db.close)
+        resumed.db.executescript(SCHEMA)
+        client = Client([item(7)], {"N7": node(1500, "game.pck")})
+        step_search(resumed, client, self.config, now=NOW)
+        self.assertEqual(self.rows("SELECT done FROM sweep_slices"), [(1,)])
+        self.assertEqual([site["id"] for site in resumed.sites()], ["7"])
+
     def test_a_failing_batch_is_retried_in_halves(self):
         class Limited(Client):
             def github(self, path, *, query):
@@ -208,7 +227,25 @@ class SweepTests(unittest.TestCase):
         nodes = {i: node(1) for i in ids}
         self.assertEqual(set(inspect(Limited(nodes=nodes), ids, FIELDS)), set(ids))
 
+    def test_restore_replaces_older_unlisted_observation(self):
+        client = Client([item(7)], {"N7": node(3, "game.pck")})
+        step_search(self.store, client, self.config, now=NOW)
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE sweep_games SET found_at=?, refreshed_at=?, url='https://alice.github.io/old/'",
+                (utc_iso(0), utc_iso(1)),
+            )
+        self.check_restore()
+        self.assertEqual(self.rows("SELECT found_at FROM sweep_games"), [(utc_iso(0),)])
+        site = self.store.sites()[0]
+        self.assertEqual(site["url"], "https://alice.github.io/thing7/")
+        self.assertNotEqual(site["starsCheckedAt"], utc_iso(1))
+        self.assertEqual(site["checkedAt"], site["starsCheckedAt"])
+
     def test_restores_formerly_listed_games_whatever_their_commit_count(self):
+        self.check_restore()
+
+    def check_restore(self):
         class Named(Client):
             def github(self, path, *, query):
                 if "repository(owner:" not in query:

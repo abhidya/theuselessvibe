@@ -19,12 +19,17 @@ jobs:
           node-version: '22'
       - run: npm ci
       - run: npm run build -- site "$RUNNER_TEMP/pages"
+      - name: Identify the browser platform
+        id: platform
+        run: |
+          . /etc/os-release
+          echo "release=${ID:?}-${VERSION_ID:?}" >> "$GITHUB_OUTPUT"
       - name: Restore Playwright browsers
         id: playwright-cache
         uses: actions/cache@v5
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-${{ env.PLAYWRIGHT_VERSION }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.platform.outputs.release }}-${{ env.PLAYWRIGHT_VERSION }}
       - name: Install browser test dependencies
         env:
           PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
