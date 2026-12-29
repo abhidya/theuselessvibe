@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from game_metadata import MAX_FILE_BYTES, classify
+from game_metadata import MAX_FILE_BYTES, classify, source_url
 from game_metadata import VERSION as TAG_VERSION
 from http_client import CollectorError, request_url
 
@@ -773,6 +773,9 @@ class Store:
             site.update(attribution)
             if row["metadata_payload"] and row["metadata_version"] == TAG_VERSION:
                 site["metadata"] = json.loads(row["metadata_payload"])
+                # A repository can be renamed after its source was inspected.
+                for item in site["metadata"]["evidence"]:
+                    item["url"] = source_url(payload, item["path"], item["revision"])
             else:
                 site["metadata"] = classify(payload, source_status="pending")
             site.update(
