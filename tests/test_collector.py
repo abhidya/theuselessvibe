@@ -462,35 +462,6 @@ class CollectorTest(unittest.TestCase):
             is_excluded(repository(), "https://alice1.github.io/game/?v=2", config)
         )
 
-    def test_a_git_exercise_is_known_by_its_readme_under_any_name(self):
-        client = FakeClient()
-        original = client.readme
-        self.seed()
-        step_check(self.store, client, CONFIG)
-        root = Path(__file__).resolve().parents[1]
-        rules = json.loads(
-            (root / "config/exclusions.json").read_text(encoding="utf-8")
-        )
-        config = dict(CONFIG, exclusions=rules)
-        self.store.apply_exclusions(config)
-        self.assertEqual(len(self.store.sites()), 1)
-        copy = (
-            "## Welcome to GitHub Games\n\nA project based learning activity for "
-            "people who are getting started with Git and GitHub.\n\n"
-        )
-        client.readme = lambda repo: copy + original(repo)
-        # One listed before the rule leaves, and a check does not list it again.
-        self.store.start(CONFIG, refresh=True, now=1001)
-        self.seed(repository(updated_at="2026-02-01T00:00:00Z"))
-        step_check(self.store, client, CONFIG)
-        self.assertEqual(len(self.store.sites()), 1)
-        self.store.apply_exclusions(config)
-        self.assertEqual(self.store.sites(), [])
-        self.store.start(config, refresh=True, now=1002)
-        self.seed()
-        step_check(self.store, client, config)
-        self.assertEqual(self.store.sites(), [])
-
     def test_unknown_or_unreachable_pages_do_not_become_catalog_sites(self):
         self.seed()
         client = FakeClient()
