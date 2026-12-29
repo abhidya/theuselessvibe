@@ -771,13 +771,17 @@ class Store:
                 else {"agents": [], "agentEvidence": []}
             )
             site.update(attribution)
+            # A repository can be renamed before metadata or site checks catch up.
+            # Keep evidence URLs aligned with site["repo"] for browser checks.
+            repo_for_site = {**payload, "full_name": site["repo"]}
             if row["metadata_payload"] and row["metadata_version"] == TAG_VERSION:
                 site["metadata"] = json.loads(row["metadata_payload"])
-                # A repository can be renamed after its source was inspected.
                 for item in site["metadata"]["evidence"]:
-                    item["url"] = source_url(payload, item["path"], item["revision"])
+                    item["url"] = source_url(
+                        repo_for_site, item["path"], item["revision"]
+                    )
             else:
-                site["metadata"] = classify(payload, source_status="pending")
+                site["metadata"] = classify(repo_for_site, source_status="pending")
             site.update(
                 attributionStatus=row["attribution_status"],
                 attributionCheckedAt=row["attribution_checked_at"],
