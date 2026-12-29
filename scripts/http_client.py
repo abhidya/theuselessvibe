@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunspli
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 PAGE_SIZE = 100
+SEARCH_LIMIT = 1000
 MAX_README_BYTES = 1024 * 1024
 MAX_PAGE_BYTES = 256 * 1024
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -53,6 +54,36 @@ class HttpError(CollectorError):
     def __init__(self, status: int, message: str = "Remote HTTP request failed"):
         super().__init__(f"{message} (HTTP {status})")
         self.status = status
+
+
+def search_page_error(
+    result: dict, page: int, expected: int | None, seen: set[str]
+) -> str | None:
+    """Record IDs for a consistent page, or explain why the range must split."""
+    count, items = result.get("total_count"), result.get("items")
+    if (
+        not isinstance(count, int)
+        or isinstance(count, bool)
+        or count < 0
+        or not isinstance(items, list)
+    ):
+        raise CollectorError("GitHub search returned malformed pagination metadata")
+    if result.get("incomplete_results") is not False:
+        return "GitHub returned incomplete_results"
+    if count > SEARCH_LIMIT:
+        return "Search exceeds GitHub's 1,000-result window"
+    if expected is not None and expected != count:
+        return "Search count changed during pagination"
+    ids = {str(r["id"]) for r in items if isinstance(r, dict) and r.get("id")}
+    if len(ids) != len(items) or seen.intersection(ids):
+        return "Missing or repeated IDs during pagination"
+    offset = PAGE_SIZE * (page - 1)
+    if len(items) != min(PAGE_SIZE, max(0, count - offset)):
+        return "Search page length did not match its reported total"
+    if len(seen) != offset:
+        return "Unique repository count did not match reported total"
+    seen.update(ids)
+    return None
 
 
 def request_url(value: str) -> str:

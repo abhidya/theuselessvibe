@@ -14,7 +14,6 @@ import base64
 import hashlib
 import html
 import json
-import math
 import os
 import re
 import sqlite3
@@ -45,6 +44,7 @@ from http_client import (
     owned_pages_url,
     request_url,
     retry_delay,
+    search_page_error,
     visible_text,
 )
 from store import (
@@ -103,7 +103,6 @@ __all__ = [
     "visible_text",
 ]
 
-SEARCH_LIMIT = 1000
 PAGE_URL_PATTERN = re.compile(r"https://[^\s<>\"'`]+", re.IGNORECASE)
 GAME_WORDS = re.compile(
     r"\b(?:games?|juegos?|jogos?|jeux?|spiele?|gioco|giochi|gra|oyun"
@@ -356,15 +355,11 @@ def step_partition(store: Store, client: HttpClient, config: dict) -> bool:
         partition_query(query, partition["start_second"], partition["end_second"]),
         partition["page"],
     )
-    count = result.get("total_count")
-    items = result.get("items")
-    if (
-        not isinstance(count, int)
-        or isinstance(count, bool)
-        or count < 0
-        or not isinstance(items, list)
-    ):
-        raise CollectorError("GitHub search returned malformed pagination metadata")
+    seen = set(json.loads(partition["seen_ids"]))
+    reason = search_page_error(
+        result, partition["page"], partition["expected_count"], seen
+    )
+    count = result["total_count"]
     if (
         partition["page"] == 1
         and partition["start_second"] == 0
@@ -378,43 +373,15 @@ def step_partition(store: Store, client: HttpClient, config: dict) -> bool:
         }
         with store.db:
             store.put("reportedMatchesByQuery", reported)
-    if result.get("incomplete_results") is not False:
-        store.split_partition(partition, "GitHub returned incomplete_results")
+    if reason:
+        store.split_partition(partition, reason)
         return True
-    if count > SEARCH_LIMIT:
-        store.split_partition(partition, "Search exceeds GitHub's 1,000-result window")
-        return True
-    expected = partition["expected_count"]
-    if expected is not None and expected != count:
-        store.split_partition(partition, "Search count changed during pagination")
-        return True
-    expected = count
-    seen = set(json.loads(partition["seen_ids"]))
-    page_ids = [str(repo.get("id")) for repo in items if repo.get("id")]
-    if (
-        len(page_ids) != len(items)
-        or len(set(page_ids)) != len(page_ids)
-        or seen.intersection(page_ids)
-    ):
-        store.split_partition(partition, "Missing or repeated IDs during pagination")
-        return True
-    remaining = max(0, expected - PAGE_SIZE * (partition["page"] - 1))
-    if len(items) != min(PAGE_SIZE, remaining):
-        store.split_partition(
-            partition, "Search page length did not match its reported total"
-        )
-        return True
-    seen.update(page_ids)
     observed_at = utc_iso()
     collected_items = json.loads(partition["items_json"]) + [
-        dict(compact_repository(repo), _observedAt=observed_at) for repo in items
+        dict(compact_repository(repo), _observedAt=observed_at)
+        for repo in result["items"]
     ]
-    final_page = partition["page"] >= max(1, math.ceil(expected / PAGE_SIZE))
-    if final_page and len(seen) != expected:
-        store.split_partition(
-            partition, "Unique repository count did not match reported total"
-        )
-        return True
+    final_page = len(seen) == count
     with store.db:
         # Do not publish candidates from a partition until all its pages agree.
         # A later split must not leave old, superseded page results in the union.
@@ -429,7 +396,7 @@ def step_partition(store: Store, client: HttpClient, config: dict) -> bool:
             "UPDATE partitions SET expected_count=?,seen_ids=?,items_json=?,"
             "page=?,status=? WHERE id=?",
             (
-                expected,
+                count,
                 json_text(sorted(seen)),
                 "[]" if final_page else json_text(collected_items),
                 partition["page"] + 1,
