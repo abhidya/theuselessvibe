@@ -10,7 +10,15 @@ Baseline `63f5f25`. One scheduled writer stores GitHub search slices and page ev
 | Medium · V3 | `scripts/store.py` | The public listing reads payload stars ahead of the site field, exposing the disagreement. | Keep that precedence so later refreshes still work. Verify through the public listing. |
 | Medium · V3 | `tests/test_sweep.py` | A test that checked only the restored ID missed stale metadata. | Reproduced 1 versus 7 before the patch. The restored listing now exposes 7 and the observation timestamp. All 143 Python and 85 Node tests passed. |
 | Medium · V2 | `tests/test_metadata.py` | A rename during evidence collection can leave links pointing at the old repository. | [#29](https://github.com/abhidya/theuselessvibe/pull/29) covers both rename windows. |
-| Low · V1 | `.github/workflows/ui.yml` | Repeated downloads cost time. A browser cache hit still needs OS libraries. | Chromium and WebKit dependency commands verified locally with stubbed Python for hit, miss and absent output. [Run 52479044154](https://github.com/abhidya/theuselessvibe/actions/runs/52479044154) restored the cache. The key includes OS, architecture, Ubuntu release and Playwright version. Update both Ubuntu literals together. A matched cold benchmark remains open. |
+| Low · V1 | `.github/workflows/ui.yml` | Repeated downloads cost time. A browser cache hit still needs OS libraries. | Chromium and WebKit dependency commands verified locally with stubbed Python for hit, miss and absent output. [Run 52479044154](https://github.com/abhidya/theuselessvibe/actions/runs/52479044154) restored the cache. The key includes OS, architecture, Ubuntu release and Playwright version. The workflow now reads ID and VERSION_ID from the runner. Simulated Ubuntu 24.04 and 26.04 emitted different keys. [Cold](https://github.com/abhidya/theuselessvibe/actions/runs/52485394215) and [warm](https://github.com/abhidya/theuselessvibe/actions/runs/52479044154) runs each passed eight layouts. |
+
+## Deferred work verification
+
+| Priority | File | Failure | Verification |
+| --- | --- | --- | --- |
+| High · V2 | `scripts/sweep.py` | An incomplete GraphQL reply could finish a slice without inspecting its candidates. | Require one matching ID or explicit null per position. Incomplete responses take the existing retry path. |
+| High · V3 | `scripts/sweep.py` | A previous unlisted observation could replace the evidence collected during restoration. | Refresh the evidence, counts, URL and check time together on restore. Preserve discovery time. Normal discovery still skips existing rows. |
+| High · V2 and V3 | `tests/test_sweep.py` | The original tests started without a prior sweep row and assumed complete replies. | Reproduced a completed empty slice and 1 star instead of 7. Tested reconnect, missing and mismatched IDs, valid null, restored URL and timestamps. All 145 Python tests passed. |
 
 ## Architecture
 

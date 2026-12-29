@@ -100,7 +100,16 @@ def inspect(client, node_ids: list[str], fields: str) -> dict:
         answer = client.github("/graphql", query=query)
         errors = answer.get("errors") or []
         nodes = (answer.get("data") or {}).get("nodes")
-        if nodes is None or any(e.get("type") != "NOT_FOUND" for e in errors):
+        if (
+            not isinstance(nodes, list)
+            or len(nodes) != len(node_ids)
+            or any(
+                node is not None
+                and (not isinstance(node, dict) or node.get("id") != expected)
+                for node, expected in zip(nodes, node_ids, strict=True)
+            )
+            or any(e.get("type") != "NOT_FOUND" for e in errors)
+        ):
             # Never advance past repositories that were not actually looked at.
             raise CollectorError("GitHub GraphQL did not answer for every repository")
     except BudgetExpiredError:
@@ -218,7 +227,7 @@ def publish(store, identifier: str, config: dict, *, checked_at: str | None = No
         or repo.get("pushed_at")
         or repo.get("created_at"),
         "createdAt": repo.get("created_at"),
-        "checkedAt": checked_at or row["found_at"],
+        "checkedAt": checked_at or row["refreshed_at"],
         "signals": [],
         "gameEvidence": json.loads(row["evidence"]),
         "pageHash": row["page_hash"],
@@ -412,11 +421,16 @@ def examine(client, rules: dict, items: list[dict]) -> list[tuple]:
 
 
 def log_game(store, node_id, repo, node, evidence, page) -> str:
-    """Record a game once; returns its repository ID."""
+    """Record fresh evidence, preserving the original discovery time on restore."""
     url, body = page
     now = utc_iso()
     store.db.execute(
-        "INSERT OR IGNORE INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)",
+        """INSERT INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)
+        ON CONFLICT(id) DO UPDATE SET
+            node_id=excluded.node_id,payload=excluded.payload,url=excluded.url,
+            evidence=excluded.evidence,page_hash=excluded.page_hash,
+            commits=excluded.commits,stars=excluded.stars,forks=excluded.forks,
+            refreshed_at=excluded.refreshed_at""",
         (
             str(repo["id"]),
             node_id,
@@ -484,8 +498,10 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
             new = not store.db.execute(
                 "SELECT 1 FROM sweep_games WHERE id=?", (str(game[1]["id"]),)
             ).fetchone()
+            if not new:
+                continue
             identifier = log_game(store, *game)
-            if new and commit_count(game[2]) >= rules["minCommits"]:
+            if commit_count(game[2]) >= rules["minCommits"]:
                 publish(store, identifier, config)
         store.db.execute(
             "UPDATE sweep_slices SET done=1 WHERE start_second=?", (start,)
