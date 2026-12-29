@@ -229,7 +229,8 @@ def publish(store, identifier: str, config: dict, *, checked_at: str | None = No
             repository_checked_at,repository_checked_scan)
         VALUES(?1,?2,?3,?4,?5,?5,?6,'reachable',?7,?6,?8,?8,?5)
         ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,site=excluded.site,
-            outcome='reachable',admitted_at=excluded.admitted_at""",
+            outcome='reachable',admitted_at=excluded.admitted_at,
+            stars_checked_at=excluded.stars_checked_at""",
         (
             identifier,
             repo["full_name"],
@@ -419,7 +420,7 @@ def log_game(store, node_id, repo, node, evidence, page) -> str:
         (
             str(repo["id"]),
             node_id,
-            json_text(repo),
+            json_text(repo | {"stargazers_count": node["stargazerCount"]}),
             url,
             json_text(evidence),
             hashlib.sha256(body.encode()).hexdigest(),
