@@ -51,11 +51,8 @@ def exclusion_url(url: str) -> str:
         return url.strip()
 
 
-def course_exercise(repo: dict, exclusions: dict, readme: str = "") -> bool:
-    """A student's copy of a Git or GitHub exercise, not their own game."""
-    text = readme.casefold()
-    if any(phrase in text for phrase in exclusions.get("courseReadmes", [])):
-        return True
+def course_exercise(repo: dict, exclusions: dict) -> bool:
+    """A student's copy of a GitHub training exercise, not their own game."""
     name = str(repo.get("name") or "").casefold()
     description = str(repo.get("description") or "")
     return name.startswith(tuple(exclusions.get("courseRepos", []))) or (
@@ -799,21 +796,14 @@ class Store:
         if not any(exclusions.values()):
             return
         removals = []
-        for row in self.db.execute(
-            "SELECT id,repositories.payload,site,inputs FROM repositories "
-            "LEFT JOIN game_metadata ON repo_id=id"
-        ):
+        for row in self.db.execute("SELECT id,payload,site FROM repositories"):
             repo = json.loads(row["payload"])
             site = json.loads(row["site"]) if row["site"] else None
             url = site.get("url") if site else None
             if (
                 str(repo.get("full_name") or "").casefold() in names
                 or (url and exclusion_url(url) in urls)
-                or course_exercise(
-                    repo,
-                    exclusions,
-                    unpack(row["inputs"]).get("readme", "") if site else "",
-                )
+                or course_exercise(repo, exclusions)
             ):
                 removals.append((self.scan, row["id"]))
         if not removals:
