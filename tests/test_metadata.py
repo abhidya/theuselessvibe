@@ -393,6 +393,19 @@ class MetadataPipelineTests(unittest.TestCase):
             self.assertEqual(manifest["metadataCheckedSites"], 1)
             self.assertIn("updatedAt", index[0])
 
+    def test_evidence_links_follow_a_renamed_repository(self):
+        step_metadata(self.store, self.client)
+        renamed = dict(self.repo, full_name="renamed/game")
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE repositories SET full_name=?,payload=?",
+                (renamed["full_name"], json.dumps(renamed)),
+            )
+        evidence = self.store.sites()[0]["metadata"]["evidence"]
+        self.assertTrue(evidence)
+        for item in evidence:
+            self.assertRegex(item["url"], r"^https://github\.com/renamed/game(/|#|$)")
+
     def test_scheduler_prioritizes_validation_without_starving_tags_or_discovery(self):
         with (
             patch("collect.step_check", return_value=True) as check,
