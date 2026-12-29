@@ -53,6 +53,7 @@ from store import (
     SCHEMA_VERSION,
     Store,
     compact_repository,
+    course_exercise,
     exclusion_url,
     is_excluded,
     json_text,
@@ -187,7 +188,13 @@ def load_config(path: Path) -> dict:
         if exclusions_path.exists()
         else {}
     )
-    for key in ("repositories", "urls", "courseRepos", "courseDescriptions"):
+    for key in (
+        "repositories",
+        "urls",
+        "courseRepos",
+        "courseDescriptions",
+        "courseReadmes",
+    ):
         values = exclusions.get(key, [])
         if not isinstance(values, list) or not all(
             isinstance(value, str) for value in values
@@ -675,6 +682,9 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
         urls = candidate_urls(repo, readme, include_default=True)
         if urls:
             outcome = "pages-unavailable"
+        if course_exercise(repo, config.get("exclusions", {}), readme):
+            outcome = "excluded"
+            urls = []
         for url in urls:
             if is_excluded(repo, url, config):
                 outcome = "excluded"
