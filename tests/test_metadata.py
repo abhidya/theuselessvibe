@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -395,16 +396,41 @@ class MetadataPipelineTests(unittest.TestCase):
 
     def test_evidence_links_follow_a_renamed_repository(self):
         step_metadata(self.store, self.client)
-        renamed = dict(self.repo, full_name="renamed/game")
+        original_repo = self.repo["full_name"]
+        owner = original_repo.split("/", 1)[0]
+        renamed = dict(self.repo, full_name=f"{owner}/renamed-game")
+        # Before step_check refreshes site, payload can already have the new name.
+        # Evidence URLs must stay aligned with site["repo"] so parseMetadata passes.
         with self.store.db:
             self.store.db.execute(
                 "UPDATE repositories SET full_name=?,payload=?",
                 (renamed["full_name"], json.dumps(renamed)),
             )
+        stale_site = self.store.sites()[0]
+        self.assertEqual(stale_site["repo"], original_repo)
+        self.assertTrue(stale_site["metadata"]["evidence"])
+        for item in stale_site["metadata"]["evidence"]:
+            self.assertRegex(
+                item["url"], rf"^https://github\.com/{re.escape(original_repo)}(/|#|$)"
+            )
+        # Once step_check refreshes site (while metadata is still stale), evidence
+        # URLs must move to the renamed repository.
+        refreshed = dict(
+            stale_site,
+            repo=renamed["full_name"],
+            repoUrl=f"https://github.com/{renamed['full_name']}",
+        )
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE repositories SET site=?", (json.dumps(refreshed),)
+            )
         evidence = self.store.sites()[0]["metadata"]["evidence"]
         self.assertTrue(evidence)
         for item in evidence:
-            self.assertRegex(item["url"], r"^https://github\.com/renamed/game(/|#|$)")
+            self.assertRegex(
+                item["url"],
+                rf"^https://github\.com/{re.escape(renamed['full_name'])}(/|#|$)",
+            )
 
     def test_scheduler_prioritizes_validation_without_starving_tags_or_discovery(self):
         with (

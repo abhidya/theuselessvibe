@@ -773,9 +773,16 @@ class Store:
             site.update(attribution)
             if row["metadata_payload"] and row["metadata_version"] == TAG_VERSION:
                 site["metadata"] = json.loads(row["metadata_payload"])
-                # A repository can be renamed after its source was inspected.
+                # A repository can be renamed before metadata or site checks catch up.
+                # Keep evidence URLs aligned with site["repo"] for browser checks.
+                repo_for_url = {
+                    "full_name": site["repo"],
+                    "default_branch": payload.get("default_branch"),
+                }
                 for item in site["metadata"]["evidence"]:
-                    item["url"] = source_url(payload, item["path"], item["revision"])
+                    item["url"] = source_url(
+                        repo_for_url, item["path"], item["revision"]
+                    )
             else:
                 site["metadata"] = classify(payload, source_status="pending")
             site.update(
