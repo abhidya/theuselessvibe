@@ -35,11 +35,11 @@ Most requests are shared. READMEs for queued page checks arrive twenty to a Grap
 
 With `enabled` set in `config/sweep.json`, the collector replaces keyword discovery and README page checks with `scripts/sweep.py`:
 
-1. Search `stars:<2 fork:false template:false` one creation-date slice at a time, oldest first, staying `lagDays` behind today. A slice over 1,000 results is split; a finished slice is never searched again.
+1. Search `stars:<2 fork:false template:false` one creation-date slice at a time, oldest first, staying `lagDays` behind today. The collector splits a slice if GitHub reports over 1,000 results, returns incomplete pages, changes the total, or supplies missing or repeated IDs. If a single second still fails, the next run retries it while this run continues with later dates. A finished slice is never searched again.
 2. Keep repositories with Pages. In one GraphQL request per 40, read folder names and `package.json`; count commits, stars and forks only for those that look like games. No README is read.
 3. A repository is a game if a file, package, topic or name/description word in `config/sweep.json` matches. Course copies are skipped.
 4. Its page must load. Every such game is logged; those with `minCommits` or more are listed.
-5. Every `refreshDays`, commit, star and fork counts of logged games are refreshed by ID, and games that reached the minimum are listed.
+5. Every `refreshDays`, commit, star and fork counts of logged games are refreshed by ID, and games that reached the minimum are listed after another page check. The listing uses the URL, content hash and time of the successful check, including when only the default Pages address loads.
 
 Before searching, the sweep re-checks once each repository named in `config/restore.json` (listed on 2026-12-24, then delisted by the README rule) and lists those that pass, with no commit minimum.
 

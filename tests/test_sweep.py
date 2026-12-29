@@ -1,5 +1,6 @@
 """Creation-date sweep: log every game once, list by commits, refresh by ID."""
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from collect import Store, export, load_config
+from collect import PAGE_SIZE, Store, export, load_config
 from store import utc_iso
 from sweep import (
     FIELDS,
@@ -74,7 +75,12 @@ class Client:
 
     def search(self, query, page):
         self.queries.append((query, page))
-        return {"total_count": self.total, "items": self.items}
+        start = (page - 1) * PAGE_SIZE
+        return {
+            "total_count": self.total,
+            "items": self.items[start : start + PAGE_SIZE],
+            "incomplete_results": False,
+        }
 
     def github(self, _path, *, query):
         wanted = json.loads(query[query.index("[") : query.index("]") + 1])
@@ -147,10 +153,48 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(slices[0][1] + 1, slices[1][0])
 
     def test_reads_every_page_of_a_slice_before_finishing_it(self):
-        client = Client(total=250)
+        client = Client(item(i, has_pages=False) for i in range(1, 251))
         step_search(self.store, client, self.config, now=NOW)
         self.assertEqual([page for _, page in client.queries], [1, 2, 3])
         self.assertEqual(self.rows("SELECT done FROM sweep_slices"), [(1,)])
+
+    def test_inconsistent_second_page_discards_first_page_and_splits(self):
+        class Changed(Client):
+            def search(self, query, page):
+                result = super().search(query, page)
+                return result | change if page == 2 else result
+
+        items = [item(i, has_pages=i == 1) for i in range(1, 102)]
+        for change in (
+            {"incomplete_results": True},
+            {"items": []},
+            {"items": [item(1)]},
+            {"total_count": 100, "items": []},
+        ):
+            with self.subTest(change=change):
+                self.store.db.execute("DELETE FROM sweep_slices")
+                client = Changed(items, {"N1": node(1500, "project.godot")})
+                step_search(self.store, client, self.config, now=NOW)
+                self.assertEqual(
+                    self.rows("SELECT done FROM sweep_slices"), [(0,), (0,)]
+                )
+                self.assertFalse(self.rows("SELECT id FROM sweep_games"))
+                self.assertFalse(self.store.sites())
+
+    def test_unsplittable_second_waits_for_next_run_without_blocking(self):
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO sweep_slices(start_second,end_second) VALUES(1,1),(2,2)"
+            )
+        step_search(self.store, Client(total=1001), self.config, now=NOW)
+        step_search(self.store, Client(), self.config, now=NOW)
+        sql = "SELECT done FROM sweep_slices ORDER BY start_second"
+        self.assertEqual(self.rows(sql), [(0,), (1,)])
+        resumed = Store(Path(self.directory.name) / "s.sqlite")
+        self.addCleanup(resumed.db.close)
+        resumed.db.executescript(SCHEMA)
+        step_search(resumed, Client(), self.config, now=NOW)
+        self.assertEqual(self.rows(sql), [(1,), (1,)])
 
     def test_a_failing_batch_is_retried_in_halves(self):
         class Limited(Client):
@@ -201,6 +245,26 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(
             [(s["id"], s["stars"]) for s in self.store.sites()], [("2", 7)]
         )
+
+    def test_promotion_publishes_the_rechecked_page_and_respects_exclusions(self):
+        base = "https://alice.github.io/thing2/"
+        client = Client([item(2, homepage=base + "old/")], {"N2": node(20, "game.pck")})
+        step_search(self.store, client, self.config, now=NOW)
+        self.assertEqual(self.rows("SELECT url FROM sweep_games"), [(base + "old/",)])
+        self.store.db.execute(
+            "UPDATE sweep_games SET found_at=?,refreshed_at=?", (utc_iso(0), utc_iso(0))
+        )
+        client.nodes = {"N2": node(1200)}
+        client.page = lambda url, repo: (url, "new") if url == base else None
+        excluded = self.config | {"exclusions": {"urls": [base]}}
+        step_refresh(self.store, client, excluded)
+        self.assertFalse(self.store.sites())
+        self.store.db.execute("UPDATE sweep_games SET refreshed_at=?", (utc_iso(0),))
+        step_refresh(self.store, client, self.config)
+        site = json.loads(self.rows("SELECT site FROM repositories")[0][0])
+        self.assertEqual(site["url"], base)
+        self.assertEqual(site["pageHash"], hashlib.sha256(b"new").hexdigest())
+        self.assertGreater(site["checkedAt"], utc_iso(0))
 
     def test_evidence_and_course_copies(self):
         package = {"text": '{"dependencies":{"kaplay":"1"}}'}

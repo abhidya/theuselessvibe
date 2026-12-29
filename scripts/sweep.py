@@ -16,10 +16,10 @@ from datetime import UTC, datetime
 from urllib.parse import quote
 
 from http_client import (
-    PAGE_SIZE,
     BudgetExpiredError,
     CollectorError,
     owned_pages_url,
+    search_page_error,
 )
 from store import (
     compact_repository,
@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS sweep_slices(
     start_second INTEGER PRIMARY KEY, end_second INTEGER NOT NULL,
     page INTEGER NOT NULL DEFAULT 1, done INTEGER NOT NULL DEFAULT 0
 );
+-- Leave unsplittable seconds pending and retry on the next connection.
+CREATE TEMP TABLE IF NOT EXISTS deferred_seconds(start_second INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sweep_games(
     id TEXT PRIMARY KEY, node_id TEXT NOT NULL, payload TEXT NOT NULL,
     url TEXT NOT NULL, evidence TEXT NOT NULL, page_hash TEXT NOT NULL,
@@ -193,7 +195,7 @@ def load_page(client, repo: dict) -> tuple[str, str] | None:
     return None
 
 
-def publish(store, identifier: str, config: dict):
+def publish(store, identifier: str, config: dict, *, checked_at: str | None = None):
     """Add a logged game to the listed catalog."""
     row = store.db.execute(
         "SELECT * FROM sweep_games WHERE id=?", (identifier,)
@@ -216,7 +218,7 @@ def publish(store, identifier: str, config: dict):
         or repo.get("pushed_at")
         or repo.get("created_at"),
         "createdAt": repo.get("created_at"),
-        "checkedAt": row["found_at"],
+        "checkedAt": checked_at or row["found_at"],
         "signals": [],
         "gameEvidence": json.loads(row["evidence"]),
         "pageHash": row["page_hash"],
@@ -308,8 +310,19 @@ def step_refresh(store, client, config: dict) -> bool:
         node = nodes.get(row["node_id"])
         if node and not node["isPrivate"] and not row["listed_at"]:
             repo = json.loads(row["payload"])
-            if commit_count(node) >= rules["minCommits"] and load_page(client, repo):
-                ready.append(row["id"])
+            if commit_count(node) < rules["minCommits"]:
+                continue
+            page = load_page(client, repo)
+            if page:
+                url, body = page
+                ready.append(
+                    (
+                        row["id"],
+                        url,
+                        hashlib.sha256(body.encode()).hexdigest(),
+                        utc_iso(),
+                    )
+                )
     with store.db:
         for row in rows:
             node = nodes.get(row["node_id"])
@@ -331,15 +344,21 @@ def step_refresh(store, client, config: dict) -> bool:
                     row["id"],
                 ),
             )
-        for identifier in ready:
-            publish(store, identifier, config)
+        for identifier, url, page_hash, checked_at in ready:
+            store.db.execute(
+                "UPDATE sweep_games SET url=?,page_hash=? WHERE id=?",
+                (url, page_hash, identifier),
+            )
+            publish(store, identifier, config, checked_at=checked_at)
     return True
 
 
 def next_slice(store, rules: dict, now: float):
     """The oldest unfinished slice, or the next one that is old enough to search."""
     row = store.db.execute(
-        "SELECT * FROM sweep_slices WHERE done=0 ORDER BY start_second LIMIT 1"
+        "SELECT * FROM sweep_slices WHERE done=0 "
+        "AND start_second NOT IN (SELECT start_second FROM deferred_seconds) "
+        "ORDER BY start_second LIMIT 1"
     ).fetchone()
     if row:
         return row
@@ -426,39 +445,38 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
     )
     known = """SELECT 1 FROM sweep_games WHERE id=?1
         UNION SELECT 1 FROM repositories WHERE id=?1 AND site IS NOT NULL"""
-    number, last, found = 1, 1, []
+    seen, expected, found = set(), None, []
     # Repositories are inspected while the next search page is on its way.
     with ThreadPoolExecutor(INSPECTORS) as pool:
-        while number <= last:
+        while expected is None or len(seen) < expected:
+            number = len(found) + 1
             result = client.search(query, number)
-            total, items = result.get("total_count"), result.get("items")
-            if not isinstance(total, int) or not isinstance(items, list):
-                raise CollectorError(
-                    "GitHub search returned malformed pagination metadata"
-                )
-            too_many = total > 1000 or result.get("incomplete_results")
-            if number == 1 and too_many and start < end:
-                first, second = split_range(start, end)
+            reason = search_page_error(result, number, expected, seen)
+            if reason:
                 with store.db:
+                    if start == end:
+                        store.db.execute(
+                            "INSERT INTO deferred_seconds VALUES(?)", (start,)
+                        )
+                        return True
                     store.db.execute(
                         "DELETE FROM sweep_slices WHERE start_second=?", (start,)
                     )
                     store.db.executemany(
                         "INSERT INTO sweep_slices(start_second,end_second) VALUES(?,?)",
-                        (first, second),
+                        split_range(start, end),
                     )
                 return True
-            last = -(-min(total, 1000) // PAGE_SIZE)
+            expected = result["total_count"]
             wanted = [
                 item
-                for item in items
+                for item in result["items"]
                 if item.get("has_pages")
                 and repository_eligible(item)
                 and not is_excluded(item, None, config)
                 and not store.db.execute(known, (str(item["id"]),)).fetchone()
             ]
             found.append(pool.submit(examine, client, rules, wanted))
-            number += 1
         games = [game for future in found for game in future.result()]
     with store.db:
         for game in games:
