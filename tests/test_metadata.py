@@ -431,6 +431,19 @@ class MetadataPipelineTests(unittest.TestCase):
                 item["url"],
                 rf"^https://github\.com/{re.escape(renamed['full_name'])}(/|#|$)",
             )
+        # Pending metadata (no game_metadata row or old version) must also stay
+        # aligned with site["repo"] when payload["full_name"] has already moved on.
+        with self.store.db:
+            self.store.db.execute("DELETE FROM game_metadata")
+            self.store.db.execute(
+                "UPDATE repositories SET site=?", (json.dumps(stale_site),)
+            )
+        pending_evidence = self.store.sites()[0]["metadata"]["evidence"]
+        self.assertTrue(pending_evidence)
+        for item in pending_evidence:
+            self.assertRegex(
+                item["url"], rf"^https://github\.com/{re.escape(original_repo)}(/|#|$)"
+            )
 
     def test_scheduler_prioritizes_validation_without_starving_tags_or_discovery(self):
         with (
