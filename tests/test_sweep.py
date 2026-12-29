@@ -222,8 +222,14 @@ class SweepTests(unittest.TestCase):
                 (json.dumps(item(7)),),
             )
         config = self.config | {"sweep": RULES | {"restoreIds": ["7", "8"]}}
-        client = Named(nodes={"N7": node(3, "game.pck")})
+        client = Named(nodes={"N7": node(3, "game.pck", stargazerCount=7)})
         self.assertTrue(step_restore(self.store, client, config))
+        site = self.store.sites()[0]
+        self.assertEqual(site["stars"], 7)
+        refreshed = self.store.db.execute(
+            "SELECT refreshed_at FROM sweep_games"
+        ).fetchone()
+        self.assertEqual(site["starsCheckedAt"], refreshed[0])
         self.assertEqual([s["id"] for s in self.store.sites()], ["7"])
         self.assertFalse(step_restore(self.store, client, config))
 
