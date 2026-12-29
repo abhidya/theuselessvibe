@@ -60,6 +60,13 @@ jobs:
           prior_run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=catalog-checkpoint&per_page=100" --jq '[.artifacts[] | select(.expired == false) | select(.workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .workflow_run.id // empty')
           test -n "$prior_run" || { echo "Missing checkpoint. Refusing to restart discovery."; exit 1; }
           gh run download "$prior_run" --repo "$GITHUB_REPOSITORY" --name catalog-checkpoint --dir .cache
+          if [ -f .cache/catalog.sqlite.zst ]; then
+            if ! command -v zstd >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+            fi
+            zstd -d -f .cache/catalog.sqlite.zst -o .cache/catalog.sqlite
+            rm -f .cache/catalog.sqlite.zst
+          fi
           test -s .cache/catalog.sqlite
       - name: Export the saved collection for code-only deployments
         if: github.event_name == 'push'
@@ -74,12 +81,23 @@ jobs:
           args=()
           if [ "$START_FRESH" = "true" ]; then args+=(--refresh); fi
           python3 scripts/collect.py --config config/search.json --state .cache/catalog.sqlite --output site/data --max-seconds 2700 --retry-unresolved "${args[@]}"
+      - name: Compress SQLite checkpoint
+        if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure')
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+          fi
+          test -s .cache/catalog.sqlite
+          zstd -T0 -6 -f .cache/catalog.sqlite -o .cache/catalog.sqlite.zst
+          test -s .cache/catalog.sqlite.zst
+          ls -lh .cache/catalog.sqlite .cache/catalog.sqlite.zst
       - name: Preserve SQLite progress
         if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure')
         uses: actions/upload-artifact@v7
         with:
           name: catalog-checkpoint
-          path: .cache/catalog.sqlite
+          path: .cache/catalog.sqlite.zst
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true

@@ -6,6 +6,7 @@ import html
 import json
 import re
 import time
+import zlib
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
@@ -224,6 +225,81 @@ class Budget:
             self.sleep(min(30, until - self.clock()))
 
 
+def _decode_gzip_prefix(raw: bytes, limit: int) -> bytes:
+    """Decode up to `limit` bytes of a gzip error body, ignoring truncation."""
+    try:
+        return zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, limit)
+    except zlib.error:
+        return b""
+
+
+def _read_response(
+    response, headers: dict, limit: int, budget: Budget, *, resource: str | None = None
+) -> bytes:
+    """Read a response body with bounded raw and decompressed byte budgets."""
+    encoding = headers.get("content-encoding", "").strip().lower()
+    read_chunk = getattr(response, "read1", response.read)
+    if encoding in ("", "identity"):
+        chunks, received = [], 0
+        while received <= limit:
+            budget.check()
+            chunk = read_chunk(min(16384, limit + 1 - received))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            received += len(chunk)
+        body = b"".join(chunks)
+        if len(body) > limit and resource:
+            raise ResponseTooLargeError(
+                "GitHub response exceeded the configured size limit"
+            )
+        return body[:limit]
+    if encoding not in ("gzip", "x-gzip"):
+        raise CollectorError(f"Unsupported content encoding ({encoding})")
+    raw_limit = limit + 65536
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    decoded_chunks, decoded_len, raw_received = [], 0, 0
+    while decoded_len <= limit:
+        budget.check()
+        if raw_received >= raw_limit:
+            if resource:
+                raise ResponseTooLargeError(
+                    "GitHub response exceeded the configured size limit"
+                )
+            break
+        chunk = read_chunk(min(16384, raw_limit - raw_received))
+        if not chunk:
+            break
+        raw_received += len(chunk)
+        try:
+            data = decompressor.decompress(chunk, limit + 1 - decoded_len)
+        except zlib.error as error:
+            raise CollectorError("Malformed gzip response") from error
+        if data:
+            decoded_chunks.append(data)
+            decoded_len += len(data)
+        if decompressor.unconsumed_tail:
+            decoded_len = limit + 1
+            break
+    if raw_received == 0:
+        return b""
+    if decoded_len <= limit:
+        try:
+            tail = decompressor.flush()
+        except zlib.error as error:
+            raise CollectorError("Malformed gzip response") from error
+        if tail:
+            decoded_chunks.append(tail)
+            decoded_len += len(tail)
+        if decoded_len <= limit and not decompressor.eof:
+            raise CollectorError("Incomplete gzip response")
+    if decoded_len > limit and resource:
+        raise ResponseTooLargeError(
+            "GitHub response exceeded the configured size limit"
+        )
+    return b"".join(decoded_chunks)[:limit]
+
+
 class HttpClient:
     def __init__(self, budget: Budget, token: str | None = None, timeout: float = 20):
         self.budget, self.token, self.timeout = budget, token, timeout
@@ -266,7 +342,8 @@ class HttpClient:
                         raise HttpError(
                             400, "URL or redirect is outside the permitted host/path"
                         )
-                    request = Request(target, data=data, headers=headers)
+                    request_headers = {"Accept-Encoding": "gzip", **headers}
+                    request = Request(target, data=data, headers=request_headers)
                     try:
                         response = self.opener.open(request, timeout=self.timeout)
                     except HTTPError as error:
@@ -302,11 +379,14 @@ class HttpClient:
                             continue
                         rate_message = ""
                         if resource and status == 403:
-                            rate_message = (
-                                response.read(8192)
-                                .decode("utf-8", errors="replace")
-                                .lower()
-                            )
+                            rate_raw = response.read(8192)
+                            if response_headers.get(
+                                "content-encoding", ""
+                            ).strip().lower() in ("gzip", "x-gzip"):
+                                rate_raw = _decode_gzip_prefix(rate_raw, 8192)
+                            rate_message = rate_raw.decode(
+                                "utf-8", errors="replace"
+                            ).lower()
                         if "repository access blocked" in rate_message:
                             # GitHub's answer for a repository it took down. That
                             # is this repository's state, like 451, not a broken
@@ -333,21 +413,14 @@ class HttpClient:
                             break
                         if not 200 <= status < 300:
                             raise HttpError(status)
-                        chunks, received = [], 0
-                        read_chunk = getattr(response, "read1", response.read)
-                        while received <= limit:
-                            self.budget.check()
-                            chunk = read_chunk(min(16384, limit + 1 - received))
-                            if not chunk:
-                                break
-                            chunks.append(chunk)
-                            received += len(chunk)
-                        body = b"".join(chunks)
-                        if len(body) > limit and resource:
-                            raise ResponseTooLargeError(
-                                "GitHub response exceeded the configured size limit"
-                            )
-                        return body[:limit], response_headers, target
+                        body = _read_response(
+                            response,
+                            response_headers,
+                            limit,
+                            self.budget,
+                            resource=resource,
+                        )
+                        return body, response_headers, target
                 else:
                     raise HttpError(400, "Too many redirects")
             except (URLError, TimeoutError, OSError) as error:
