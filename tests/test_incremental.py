@@ -239,6 +239,35 @@ class ConditionalHttpTests(unittest.TestCase):
         self.assertIsNone(client.opener.calls[1].get_header("If-none-match"))
         self.assertIsNone(client.opener.calls[1].get_header("If-modified-since"))
 
+    def test_validators_are_not_sent_across_same_host_redirects(self):
+        client = HttpClient(Budget(60), timeout=1, min_host_interval=0)
+        client.opener = Opener(
+            [
+                Response(301, {"Location": "https://alice1.github.io/game/play.html"}),
+                Response(
+                    200,
+                    {"Content-Type": "text/html", "ETag": '"new-path"'},
+                    b"<canvas></canvas> Play online",
+                ),
+            ]
+        )
+        repo = repository(1)
+        result = client.fetch_page(
+            repo["homepage"],
+            repo,
+            etag='"old-path"',
+            last_modified="Wed, 01 Jan 2026 00:00:00 GMT",
+        )
+        self.assertIsNotNone(result)
+        self.assertFalse(result.not_modified)
+        self.assertEqual(result.url, "https://alice1.github.io/game/play.html")
+        self.assertEqual(result.etag, '"new-path"')
+        self.assertEqual(
+            client.opener.calls[0].get_header("If-none-match"), '"old-path"'
+        )
+        self.assertIsNone(client.opener.calls[1].get_header("If-none-match"))
+        self.assertIsNone(client.opener.calls[1].get_header("If-modified-since"))
+
     def test_invalid_validators_are_sanitized(self):
         client = HttpClient(Budget(60), timeout=1, min_host_interval=0)
         client.opener = Opener(
@@ -669,6 +698,112 @@ class ConditionalCollectorFlowTests(unittest.TestCase):
             for r in self.store.db.execute("SELECT id, page_hash FROM sweep_games")
         }
         self.assertEqual(hashes, {str(i): f"hash-{i}" for i in range(1, 5)})
+        # Promoted repositories receive the sweep's fresh validators.
+        repo_row = self.store.db.execute(
+            "SELECT etag, last_modified FROM repositories WHERE id='1'"
+        ).fetchone()
+        self.assertEqual(repo_row["etag"], '"etag-1"')
+        self.assertEqual(repo_row["last_modified"], "Mon, 01 Jan 2026 00:00:00 GMT")
+
+    def test_sweep_force_refresh_terminates_after_one_pass(self):
+        self.store.db.executescript(SWEEP_SCHEMA)
+        config = CONFIG | {"sweep": SWEEP_RULES}
+        repo = repository(1, name="g1", full_name="alice/g1", owner={"login": "alice"})
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)",
+                (
+                    "1",
+                    "N1",
+                    json.dumps(repo),
+                    repo["homepage"],
+                    "[]",
+                    "hash-1",
+                    10,
+                    1,
+                    0,
+                    "2020-01-01T00:00:00Z",
+                    "2026-01-01T00:00:00Z",
+                    '"e1"',
+                    None,
+                ),
+            )
+
+        class NodesClient:
+            def github(self, _path, *, query):
+                return {
+                    "data": {
+                        "nodes": [
+                            {
+                                "id": "N1",
+                                "isPrivate": False,
+                                "stargazerCount": 2,
+                                "forkCount": 0,
+                                "defaultBranchRef": {
+                                    "target": {"history": {"totalCount": 10}}
+                                },
+                            }
+                        ]
+                    }
+                }
+
+        cutoff = utc_iso()
+        self.assertTrue(
+            step_refresh(
+                self.store,
+                NodesClient(),
+                config,
+                force_refresh=True,
+                refresh_before=cutoff,
+            )
+        )
+        self.assertFalse(
+            step_refresh(
+                self.store,
+                NodesClient(),
+                config,
+                force_refresh=True,
+                refresh_before=cutoff,
+            )
+        )
+
+    def test_sweep_publish_overwrites_stale_repository_validators(self):
+        self.store.db.executescript(SWEEP_SCHEMA)
+        config = CONFIG | {"sweep": SWEEP_RULES}
+        repo = repository(1, name="g1", full_name="alice/g1", owner={"login": "alice"})
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO repositories(id,full_name,payload,updated_at,"
+                "seen_scan,etag,last_modified) VALUES('1','alice/g1',?,'','s',"
+                "'\"stale\"','Sun, 01 Jan 2023 00:00:00 GMT')",
+                (json.dumps(repo),),
+            )
+            self.store.db.execute(
+                "INSERT INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)",
+                (
+                    "1",
+                    "N1",
+                    json.dumps(repo),
+                    repo["homepage"],
+                    "[]",
+                    "hash-1",
+                    1500,
+                    2,
+                    0,
+                    "2026-01-01T00:00:00Z",
+                    "2026-01-01T00:00:00Z",
+                    '"fresh"',
+                    "Mon, 01 Jan 2026 00:00:00 GMT",
+                ),
+            )
+            from sweep import publish
+
+            publish(self.store, "1", config)
+        row = self.store.db.execute(
+            "SELECT etag, last_modified FROM repositories WHERE id='1'"
+        ).fetchone()
+        self.assertEqual(row["etag"], '"fresh"')
+        self.assertEqual(row["last_modified"], "Mon, 01 Jan 2026 00:00:00 GMT")
 
 
 class ConcurrencyAndRateLimitTests(unittest.TestCase):
@@ -755,6 +890,73 @@ class ConcurrencyAndRateLimitTests(unittest.TestCase):
         res = client.fetch_page(repo["homepage"], repo)
         self.assertIsNotNone(res)
         self.assertEqual(waits, [3, 3, 3, 3.0])
+
+    def test_backoff_releases_global_slot_and_queued_threads_honor_not_before(self):
+        bob_finished = threading.Event()
+        alice_hit_429 = threading.Event()
+        alice_times: list[float] = []
+        lock = threading.Lock()
+        alice_calls = [0]
+
+        class BackoffOpener:
+            def open(self, request, timeout=1):
+                host = request.host.lower()
+                if host == "alice1.github.io":
+                    with lock:
+                        alice_calls[0] += 1
+                        call_num = alice_calls[0]
+                        alice_times.append(time.monotonic())
+                    if call_num == 1:
+                        alice_hit_429.set()
+                        return Response(429, {"Retry-After": "1"})
+                    return Response(
+                        200, {"Content-Type": "text/html"}, b"<canvas></canvas>"
+                    )
+                # Bob must finish while Alice is sleeping on Retry-After.
+                alice_hit_429.wait(timeout=2)
+                bob_finished.set()
+                return Response(
+                    200, {"Content-Type": "text/html"}, b"<canvas></canvas>"
+                )
+
+        # global limit = 1 proves Alice does not hold the global slot during backoff.
+        client = HttpClient(
+            Budget(30),
+            timeout=1,
+            max_concurrent_pages=1,
+            max_per_host=1,
+            min_host_interval=0.0,
+        )
+        client.opener = BackoffOpener()
+
+        alice_repo = repository(1)
+        bob_repo = repository(
+            2,
+            owner={"login": "bob2"},
+            full_name="bob2/game",
+            homepage="https://bob2.github.io/game/",
+        )
+        results = {}
+
+        def run(name, repo):
+            results[name] = client.fetch_page(repo["homepage"], repo)
+
+        t1 = threading.Thread(target=run, args=("a1", alice_repo))
+        t2 = threading.Thread(target=run, args=("a2", alice_repo))
+        t3 = threading.Thread(target=run, args=("bob", bob_repo))
+        t1.start()
+        alice_hit_429.wait(timeout=2)
+        t2.start()
+        t3.start()
+        self.assertTrue(bob_finished.wait(timeout=0.5))
+        for t in (t1, t2, t3):
+            t.join(timeout=5)
+        self.assertIsNotNone(results["a1"])
+        self.assertIsNotNone(results["a2"])
+        self.assertIsNotNone(results["bob"])
+        # Both subsequent Alice calls must occur after the Retry-After delay.
+        self.assertGreaterEqual(alice_times[1] - alice_times[0], 0.9)
+        self.assertGreaterEqual(alice_times[2] - alice_times[0], 0.9)
 
 
 if __name__ == "__main__":

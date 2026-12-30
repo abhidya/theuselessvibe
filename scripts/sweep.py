@@ -273,11 +273,12 @@ def publish(store, identifier: str, config: dict, *, checked_at: str | None = No
     store.db.execute(
         """INSERT INTO repositories(id,full_name,payload,updated_at,seen_scan,
             checked_scan,checked_at,outcome,site,admitted_at,stars_checked_at,
-            repository_checked_at,repository_checked_scan)
-        VALUES(?1,?2,?3,?4,?5,?5,?6,'reachable',?7,?6,?8,?8,?5)
+            repository_checked_at,repository_checked_scan,etag,last_modified)
+        VALUES(?1,?2,?3,?4,?5,?5,?6,'reachable',?7,?6,?8,?8,?5,?9,?10)
         ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,site=excluded.site,
             outcome='reachable',admitted_at=excluded.admitted_at,
-            stars_checked_at=excluded.stars_checked_at""",
+            stars_checked_at=excluded.stars_checked_at,
+            etag=excluded.etag,last_modified=excluded.last_modified""",
         (
             identifier,
             repo["full_name"],
@@ -287,6 +288,8 @@ def publish(store, identifier: str, config: dict, *, checked_at: str | None = No
             now,
             json_text(site),
             row["refreshed_at"],
+            row["etag"],
+            row["last_modified"],
         ),
     )
     store.db.execute("UPDATE sweep_games SET listed_at=? WHERE id=?", (now, identifier))
@@ -343,16 +346,26 @@ def step_restore(store, client, config: dict) -> bool:
     return True
 
 
-def step_refresh(store, client, config: dict, *, force_refresh: bool = False) -> bool:
+def step_refresh(
+    store,
+    client,
+    config: dict,
+    *,
+    force_refresh: bool = False,
+    refresh_before: str | None = None,
+) -> bool:
     """Recount logged games by ID; list those that have reached the minimum."""
     ensure_schema(store)
     rules = config["sweep"]
     if force_refresh:
+        cutoff = refresh_before or utc_iso()
         rows = store.db.execute(
-            "SELECT * FROM sweep_games ORDER BY refreshed_at, id LIMIT ?",
-            (BATCH,),
+            "SELECT * FROM sweep_games WHERE refreshed_at<? "
+            "ORDER BY refreshed_at, id LIMIT ?",
+            (cutoff, BATCH),
         ).fetchall()
     else:
+        cutoff = None
         rows = store.db.execute(
             "SELECT * FROM sweep_games WHERE refreshed_at<? "
             "ORDER BY refreshed_at, id LIMIT ?",
@@ -405,6 +418,7 @@ def step_refresh(store, client, config: dict, *, force_refresh: bool = False) ->
             continue
         ready.append((row["id"], page.url, page_hash, utc_iso(), etag, last_modified))
     with store.db:
+        refreshed_at = max(utc_iso(), cutoff) if cutoff else utc_iso()
         for row in rows:
             node = nodes.get(row["node_id"])
             counts = (
@@ -418,7 +432,7 @@ def step_refresh(store, client, config: dict, *, force_refresh: bool = False) ->
                 # The listing reads stars from the payload.
                 (
                     *counts,
-                    utc_iso(),
+                    refreshed_at,
                     json_text(
                         json.loads(row["payload"]) | {"stargazers_count": counts[1]}
                     ),
@@ -596,12 +610,25 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
     return True
 
 
-def step_sweep(store, client, config: dict, *, force_refresh: bool = False) -> bool:
+def step_sweep(
+    store,
+    client,
+    config: dict,
+    *,
+    force_refresh: bool = False,
+    refresh_before: str | None = None,
+) -> bool:
     ensure_schema(store)
     if getattr(client, "remaining", {}).get("graphql", 1000) < GRAPHQL_RESERVE:
         return False
     return (
         step_restore(store, client, config)
-        or step_refresh(store, client, config, force_refresh=force_refresh)
+        or step_refresh(
+            store,
+            client,
+            config,
+            force_refresh=force_refresh,
+            refresh_before=refresh_before,
+        )
         or step_search(store, client, config)
     )

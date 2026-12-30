@@ -438,7 +438,7 @@ class HttpClient:
                     self.next_search = slot + (2.1 if self.token else 6.1)
                 self.budget.wait(wait_search)
             target = url
-            initial_host = (urlsplit(url).hostname or "").lower()
+            retry_wait: float | None = None
             try:
                 for hop in range(6):
                     self.budget.check(self.timeout + 1)
@@ -451,25 +451,30 @@ class HttpClient:
                             400, "URL or redirect is outside the permitted host/path"
                         )
                     host = (urlsplit(target).hostname or "").lower()
-                    if throttle_host and host:
-                        self.budget.wait(self._reserve_host_slot(host))
                     request_headers = {"Accept-Encoding": "gzip", **headers}
-                    # Send validators only on the original URL/host; never leak
-                    # validators across cross-host redirects.
-                    if hop == 0 or host == initial_host:
+                    # Send validators only on the initial requested URI; never
+                    # forward them across redirects (even same-host path changes).
+                    if hop == 0:
                         if if_none_match:
                             request_headers["If-None-Match"] = if_none_match
                         if if_modified_since:
                             request_headers["If-Modified-Since"] = if_modified_since
                     request = Request(target, data=data, headers=request_headers)
                     host_sem = None
+                    global_acquired = False
                     if throttle_host and host:
-                        # Acquire per-host slot before global slot so many requests
-                        # waiting on one busy host cannot starve unrelated hosts.
+                        # Acquire per-host slot first, then reserve/wait for the
+                        # host slot (re-checking host_not_before after queuing)
+                        # before taking a global slot so busy/backoff hosts never
+                        # starve unrelated hosts or bypass Retry-After.
                         host_sem = self._acquire_host(host)
                         try:
+                            self.budget.wait(self._reserve_host_slot(host))
                             self._global_page_sem.acquire()
+                            global_acquired = True
                         except BaseException:
+                            if global_acquired:
+                                self._global_page_sem.release()
                             self._release_host(host, host_sem)
                             raise
                     try:
@@ -555,10 +560,10 @@ class HttpClient:
                                             backoff_until,
                                         )
                                 if attempt < 3:
-                                    self.budget.wait(delay)
+                                    retry_wait = delay
                                 break
                             if status >= 500 and attempt < 3:
-                                self.budget.wait(2 ** (attempt + 1))
+                                retry_wait = 2 ** (attempt + 1)
                                 break
                             if not 200 <= status < 300:
                                 raise HttpError(status)
@@ -572,10 +577,14 @@ class HttpClient:
                             return status, body, response_headers, target
                     finally:
                         if host_sem is not None:
-                            self._global_page_sem.release()
+                            if global_acquired:
+                                self._global_page_sem.release()
                             self._release_host(host, host_sem)
                 else:
                     raise HttpError(400, "Too many redirects")
+                # Sleep only after closing response and releasing both semaphores.
+                if retry_wait is not None:
+                    self.budget.wait(retry_wait)
             except (URLError, TimeoutError, OSError) as error:
                 if attempt == 3:
                     raise CollectorError(

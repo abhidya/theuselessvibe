@@ -1188,7 +1188,12 @@ def export(store: Store, config: dict, output: Path) -> dict:
 
 
 def step_collection(
-    store: Store, client: HttpClient, config: dict, *, force_refresh: bool = False
+    store: Store,
+    client: HttpClient,
+    config: dict,
+    *,
+    force_refresh: bool = False,
+    force_refresh_before: str | None = None,
 ) -> bool:
     """Validate backlog first; reserve small slices for tags and further discovery.
 
@@ -1224,7 +1229,11 @@ def step_collection(
     if config.get("sweep"):
         # The sweep replaces keyword discovery and README page checks.
         actions["sweep"] = lambda: step_sweep(
-            store, client, config, force_refresh=force_refresh
+            store,
+            client,
+            config,
+            force_refresh=force_refresh,
+            refresh_before=force_refresh_before,
         )
         lanes = ("sweep",) * 8 + ("metadata", "stars", "attribution")
         order = [lanes[turn % len(lanes)], "sweep", "stars", "metadata", "attribution"]
@@ -1302,13 +1311,18 @@ def main(argv: list[str] | None = None) -> int:
                 Budget(args.max_seconds - 10),
                 os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
             )
+            force_refresh_before = utc_iso() if args.force_refresh else None
             last_report = time.monotonic()
             while True:
                 client.budget.check()
                 # Commit each unit of work before moving on. A killed Actions
                 # runner never turns an unfinished page into a completed one.
                 progressed = step_collection(
-                    store, client, config, force_refresh=args.force_refresh
+                    store,
+                    client,
+                    config,
+                    force_refresh=args.force_refresh,
+                    force_refresh_before=force_refresh_before,
                 )
                 if not progressed:
                     break
