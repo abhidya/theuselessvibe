@@ -208,6 +208,10 @@ class Store:
             "repository_checked_at",
             "repository_checked_scan",
             "repository_retry_after",
+            "etag",
+            "last_modified",
+            "repo_etag",
+            "repo_last_modified",
         ):
             if column not in columns:
                 self.db.execute(f"ALTER TABLE repositories ADD COLUMN {column} TEXT")
@@ -457,7 +461,8 @@ class Store:
         ):
             self.db.execute(
                 "UPDATE repositories SET site=NULL,admitted_at=NULL,"
-                "outcome='no-longer-eligible',checked_scan=?,checked_at=? WHERE id=?",
+                "outcome='no-longer-eligible',checked_scan=?,checked_at=?,"
+                "etag=NULL,last_modified=NULL WHERE id=?",
                 (self.scan, utc_iso(), identifier),
             )
 
@@ -815,6 +820,7 @@ class Store:
         with self.db:
             self.db.executemany(
                 "UPDATE repositories SET site=NULL,admitted_at=NULL,"
-                "outcome='excluded',checked_scan=?,check_fingerprint=NULL WHERE id=?",
+                "outcome='excluded',checked_scan=?,check_fingerprint=NULL,"
+                "etag=NULL,last_modified=NULL WHERE id=?",
                 removals,
             )

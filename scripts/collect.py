@@ -39,6 +39,7 @@ from http_client import (
     HttpClient,
     HttpError,
     NoRedirect,
+    PageResult,
     ResponseTooLargeError,
     VisibleText,
     owned_pages_url,
@@ -412,7 +413,60 @@ def cache_fresh(checked_at: str | None, days: float) -> bool:
     return 0 <= age < days * 86400
 
 
-def step_repository_refresh(store: Store, client: HttpClient, config: dict) -> bool:
+def _fetch_page_conditional(
+    client: HttpClient,
+    url: str,
+    repo: dict,
+    *,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    force_refresh: bool = False,
+) -> PageResult | None:
+    """Fetch a page with conditional validators when the client supports them."""
+    send_etag = None if force_refresh else etag
+    send_last_modified = None if force_refresh else last_modified
+    use_fetch = hasattr(client, "fetch_page") and (
+        not isinstance(client, HttpClient)
+        or type(client)._page is HttpClient._page
+        or type(client).fetch_page is not HttpClient.fetch_page
+    )
+    if use_fetch:
+        return client.fetch_page(
+            url, repo, etag=send_etag, last_modified=send_last_modified
+        )
+    fetched = client.page(url, repo)
+    if fetched is None:
+        return None
+    final_url, body = fetched
+    return PageResult(url=final_url, body=body, not_modified=False)
+
+
+def _fetch_repo_conditional(
+    client: HttpClient,
+    path: str,
+    *,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    force_refresh: bool = False,
+) -> tuple[bool, object, str | None, str | None]:
+    """Fetch a REST repository resource with conditional validators when supported."""
+    send_etag = None if force_refresh else etag
+    send_last_modified = None if force_refresh else last_modified
+    use_cond = hasattr(client, "github_conditional") and (
+        not isinstance(client, HttpClient)
+        or type(client).github is HttpClient.github
+        or type(client).github_conditional is not HttpClient.github_conditional
+    )
+    if use_cond:
+        return client.github_conditional(
+            path, etag=send_etag, last_modified=send_last_modified
+        )
+    return False, client.github(path), None, None
+
+
+def step_repository_refresh(
+    store: Store, client: HttpClient, config: dict, *, force_refresh: bool = False
+) -> bool:
     """Refresh admitted repositories without relying on low-star search results.
 
     Each unit makes one bounded API request (with the HTTP client's normal
@@ -420,14 +474,16 @@ def step_repository_refresh(store: Store, client: HttpClient, config: dict) -> b
     persisted scheduler and oldest-first queue share runtime with discovery,
     page checks, tags and attribution.
     """
-    if not refresh_repository(store, client, config):
+    if not refresh_repository(store, client, config, force_refresh=force_refresh):
         return False
     while client.held(store.next_repository_refresh()):
-        refresh_repository(store, client, config)
+        refresh_repository(store, client, config, force_refresh=force_refresh)
     return True
 
 
-def refresh_repository(store: Store, client: HttpClient, config: dict) -> bool:
+def refresh_repository(
+    store: Store, client: HttpClient, config: dict, *, force_refresh: bool = False
+) -> bool:
     row = store.next_repository_refresh()
     if row is None:
         return False
@@ -439,7 +495,9 @@ def refresh_repository(store: Store, client: HttpClient, config: dict) -> bool:
             store.db.execute(
                 """UPDATE repositories SET admitted_at=NULL,site=NULL,
                 outcome=?,checked_scan=?,repository_checked_scan=?,repository_checked_at=?,
-                repository_retry_after=NULL,check_fingerprint=NULL WHERE id=?""",
+                repository_retry_after=NULL,check_fingerprint=NULL,
+                etag=NULL,last_modified=NULL,repo_etag=NULL,repo_last_modified=NULL
+                WHERE id=?""",
                 (outcome, store.scan, store.scan, utc_iso(), row["id"]),
             )
 
@@ -448,18 +506,52 @@ def refresh_repository(store: Store, client: HttpClient, config: dict) -> bool:
     ):
         retire("excluded")
         return True
+    repo_etag = None
+    repo_last_modified = None
+    from_batch = False
     try:
         # IDs do not change when a repo is renamed/transferred, and cannot
         # accidentally refresh a different repository reusing the old name.
         # Due repositories share one request; one the batch leaves
         # out (renamed, removed, blocked) is asked for by ID, as before.
-        response = client.batch(
+        batched = client.batch(
             row["id"],
             lambda: [
                 json.loads(due["payload"])
                 for due in store.due_repository_refreshes(limit=BATCH_REPOSITORIES)
             ],
-        ) or client.github("/repositories/" + quote(row["id"], safe=""))
+        )
+        if batched is not None:
+            response = batched
+            from_batch = True
+        else:
+            not_modified, response, repo_etag, repo_last_modified = (
+                _fetch_repo_conditional(
+                    client,
+                    "/repositories/" + quote(row["id"], safe=""),
+                    etag=row["repo_etag"],
+                    last_modified=row["repo_last_modified"],
+                    force_refresh=force_refresh,
+                )
+            )
+            if not_modified:
+                checked_at = utc_iso()
+                with store.db:
+                    store.db.execute(
+                        """UPDATE repositories SET stars_checked_at=?,
+                        repository_checked_at=?,repository_checked_scan=?,
+                        repository_retry_after=NULL,checked_scan=NULL,
+                        repo_etag=?,repo_last_modified=? WHERE id=?""",
+                        (
+                            checked_at,
+                            checked_at,
+                            store.scan,
+                            repo_etag,
+                            repo_last_modified,
+                            row["id"],
+                        ),
+                    )
+                return True
         required = {
             "id",
             "name",
@@ -520,7 +612,8 @@ def refresh_repository(store: Store, client: HttpClient, config: dict) -> bool:
         store.db.execute(
             """UPDATE repositories SET full_name=?,payload=?,updated_at=?,
             stars_checked_at=?,repository_checked_at=?,repository_checked_scan=?,
-            repository_retry_after=NULL,checked_scan=NULL WHERE id=?""",
+            repository_retry_after=NULL,checked_scan=NULL,
+            repo_etag=?,repo_last_modified=? WHERE id=?""",
             (
                 repo["full_name"],
                 json_text(repo),
@@ -531,6 +624,8 @@ def refresh_repository(store: Store, client: HttpClient, config: dict) -> bool:
                 checked_at,
                 checked_at,
                 store.scan,
+                None if from_batch else repo_etag,
+                None if from_batch else repo_last_modified,
                 row["id"],
             ),
         )
@@ -541,14 +636,19 @@ def refresh_repository(store: Store, client: HttpClient, config: dict) -> bool:
         elif site and owned_pages_url(site["url"], repo) is None:
             # A transfer/name change invalidates the old owner's cached Pages URL.
             store.db.execute(
-                "UPDATE repositories SET site=NULL,check_fingerprint=NULL WHERE id=?",
+                "UPDATE repositories SET site=NULL,check_fingerprint=NULL,"
+                "etag=NULL,last_modified=NULL WHERE id=?",
                 (row["id"],),
             )
     return True
 
 
-def check_cached(store: Store, row, repo: dict, config: dict) -> bool:
+def check_cached(
+    store: Store, row, repo: dict, config: dict, *, force_refresh: bool = False
+) -> bool:
     """Whether the saved page check still stands, so the check needs no request."""
+    if force_refresh:
+        return False
     # Metadata is checked again on every full scan. Only network verification is cached.
     cache_days = config.get("verificationMaxAgeDays", 7)
     if row["outcome"] != "reachable":
@@ -563,54 +663,84 @@ def check_cached(store: Store, row, repo: dict, config: dict) -> bool:
     )
 
 
-def step_check(store: Store, client: HttpClient, config: dict) -> bool:
+def step_check(
+    store: Store, client: HttpClient, config: dict, *, force_refresh: bool = False
+) -> bool:
     row = store.next_check()
     if row is None:
         return False
     repo = json.loads(row["payload"])
+    cached_site = json.loads(row["site"]) if row["site"] else None
+    cached_etag = row["etag"]
+    cached_last_modified = row["last_modified"]
     fingerprint = store.fingerprint(repo)
     if is_excluded(repo, None, config):
         with store.db:
             store.db.execute(
                 "UPDATE repositories SET checked_scan=?,site=NULL,admitted_at=NULL,"
-                "outcome='excluded',check_fingerprint=NULL WHERE id=?",
+                "outcome='excluded',check_fingerprint=NULL,"
+                "etag=NULL,last_modified=NULL WHERE id=?",
                 (store.scan, row["id"]),
             )
         return True
-    if check_cached(store, row, repo, config):
+    if check_cached(store, row, repo, config, force_refresh=force_refresh):
         with store.db:
             store.db.execute(
                 "UPDATE repositories SET checked_scan=? WHERE id=?",
                 (store.scan, row["id"]),
             )
-        refresh_attribution_state(store, row["id"], config)
+        refresh_attribution_state(store, row["id"], config, force_refresh=force_refresh)
         return True
     site = None
+    page_etag = None
+    page_last_modified = None
     outcome = "no-owned-pages-url"
     checked_at = utc_iso()
     if repository_eligible(repo, admitted=bool(row["admitted_at"])):
+        upcoming_validators: dict[str, tuple[str | None, str | None, str | None]] = {}
 
         def upcoming():
             # The checks queued behind this one that will also need requests.
-            waiting = (
+            waiting = [
                 (later, json.loads(later["payload"]))
                 for later in store.upcoming_checks(100)
-            )
-            return [
-                queued
-                for later, queued in waiting
-                if repository_eligible(queued, admitted=bool(later["admitted_at"]))
-                and not is_excluded(queued, None, config)
-                and not check_cached(store, later, queued, config)
-            ][:BATCH_READMES]
+            ]
+            selected = []
+            for later, queued in waiting:
+                if (
+                    repository_eligible(queued, admitted=bool(later["admitted_at"]))
+                    and not is_excluded(queued, None, config)
+                    and not check_cached(
+                        store, later, queued, config, force_refresh=force_refresh
+                    )
+                ):
+                    later_site = json.loads(later["site"]) if later["site"] else None
+                    upcoming_validators[str(queued["id"])] = (
+                        later_site.get("url") if later_site else None,
+                        later["etag"],
+                        later["last_modified"],
+                    )
+                    selected.append(queued)
+                    if len(selected) >= BATCH_READMES:
+                        break
+            return selected
 
         def start_pages(queued, answer):
             urls = candidate_urls(queued, answer["readme"], include_default=True)
+            cached_url, q_etag, q_last_modified = upcoming_validators.get(
+                str(queued["id"]), (None, None, None)
+            )
             # A check tries each in turn until one passes; a README that links
             # to more pages than this loads the rest when it gets to them.
             for url in urls[:8]:
                 if not is_excluded(queued, url, config):
-                    client.page_ahead(url, queued)
+                    use_validators = not force_refresh and url == cached_url
+                    client.page_ahead(
+                        url,
+                        queued,
+                        etag=q_etag if use_validators else None,
+                        last_modified=q_last_modified if use_validators else None,
+                    )
 
         try:
             # Their READMEs arrive in one request and their pages load side
@@ -642,14 +772,46 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
         urls = candidate_urls(repo, readme, include_default=True)
         if urls:
             outcome = "pages-unavailable"
+        cached_url = cached_site.get("url") if cached_site else None
         for url in urls:
             if is_excluded(repo, url, config):
                 outcome = "excluded"
                 continue
-            verified = client.page(url, repo)
+            use_validators = not force_refresh and url == cached_url
+            verified = _fetch_page_conditional(
+                client,
+                url,
+                repo,
+                etag=cached_etag if use_validators else None,
+                last_modified=cached_last_modified if use_validators else None,
+                force_refresh=force_refresh,
+            )
             if verified is None:
                 continue
-            final_url, body = verified
+            if verified.not_modified and cached_site and verified.url == cached_url:
+                # 304 Not Modified: skip HTML parsing/classification and
+                # preserve prior metadata while refreshing observation times.
+                site = {
+                    **cached_site,
+                    "repo": repo["full_name"],
+                    "name": repo["name"],
+                    "description": str(repo.get("description") or "")[:400],
+                    "repoUrl": "https://github.com/" + repo["full_name"],
+                    "stars": repo["stargazers_count"],
+                    "starsCheckedAt": row["stars_checked_at"],
+                    "license": (repo.get("license") or {}).get("spdx_id"),
+                    "updatedAt": repo.get("updated_at")
+                    or repo.get("pushed_at")
+                    or repo.get("created_at"),
+                    "checkedAt": checked_at,
+                }
+                page_etag = verified.etag or cached_etag
+                page_last_modified = verified.last_modified or cached_last_modified
+                outcome = "reachable"
+                break
+            final_url, body = verified.url, verified.body
+            if body is None:
+                continue
             page_text = visible_text(body)
             if is_excluded(repo, final_url, config):
                 outcome = "excluded"
@@ -680,6 +842,8 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
                 "gameEvidence": evidence,
                 "pageHash": hashlib.sha256(body.encode()).hexdigest(),
             }
+            page_etag = verified.etag
+            page_last_modified = verified.last_modified
             outcome = "reachable"
             break
     else:
@@ -687,13 +851,15 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
     with store.db:
         store.db.execute(
             "UPDATE repositories SET checked_scan=?,check_fingerprint=?,"
-            "checked_at=?,outcome=?,site=? WHERE id=?",
+            "checked_at=?,outcome=?,site=?,etag=?,last_modified=? WHERE id=?",
             (
                 store.scan,
                 fingerprint,
                 checked_at,
                 outcome,
                 json_text(site) if site else None,
+                page_etag if site else None,
+                page_last_modified if site else None,
                 row["id"],
             ),
         )
@@ -716,7 +882,7 @@ def step_check(store: Store, client: HttpClient, config: dict) -> bool:
                 "UPDATE repositories SET admitted_at=NULL WHERE id=?", (row["id"],)
             )
     if site:
-        refresh_attribution_state(store, row["id"], config)
+        refresh_attribution_state(store, row["id"], config, force_refresh=force_refresh)
     return True
 
 
@@ -923,7 +1089,9 @@ def attribution_fingerprint(repo: dict) -> str:
     ).hexdigest()
 
 
-def refresh_attribution_state(store: Store, identifier: str, config: dict):
+def refresh_attribution_state(
+    store: Store, identifier: str, config: dict, *, force_refresh: bool = False
+):
     row = store.db.execute(
         "SELECT * FROM repositories WHERE id=?", (identifier,)
     ).fetchone()
@@ -931,7 +1099,8 @@ def refresh_attribution_state(store: Store, identifier: str, config: dict):
         return
     fingerprint = attribution_fingerprint(json.loads(row["payload"]))
     if (
-        row["attribution_status"] == "checked"
+        not force_refresh
+        and row["attribution_status"] == "checked"
         and row["attribution_fingerprint"] == fingerprint
         and cache_fresh(
             row["attribution_checked_at"], config.get("attributionMaxAgeDays", 7)
@@ -1018,7 +1187,14 @@ def export(store: Store, config: dict, output: Path) -> dict:
     return export_catalog(store.sites(), metadata, output)
 
 
-def step_collection(store: Store, client: HttpClient, config: dict) -> bool:
+def step_collection(
+    store: Store,
+    client: HttpClient,
+    config: dict,
+    *,
+    force_refresh: bool = False,
+    force_refresh_before: str | None = None,
+) -> bool:
     """Validate backlog first; reserve small slices for tags and further discovery.
 
     Persisting the turn keeps repeated short runs from starving any phase.
@@ -1029,12 +1205,14 @@ def step_collection(store: Store, client: HttpClient, config: dict) -> bool:
         store.put("workTurn", turn + 1)
     lanes = ("check",) * 8 + ("metadata", "discover", "stars", "attribution")
     actions = {
-        "check": lambda: step_check(store, client, config),
+        "check": lambda: step_check(store, client, config, force_refresh=force_refresh),
         # Several REST requests a unit: these two stand down near the hourly
         # allowance so that it does not end a run the others could continue.
         "metadata": lambda: client.rest_to_spare() and step_metadata(store, client),
         "discover": lambda: step_partition(store, client, config),
-        "stars": lambda: step_repository_refresh(store, client, config),
+        "stars": lambda: step_repository_refresh(
+            store, client, config, force_refresh=force_refresh
+        ),
         "attribution": lambda: (
             client.rest_to_spare() and step_attribution(store, client)
         ),
@@ -1050,7 +1228,13 @@ def step_collection(store: Store, client: HttpClient, config: dict) -> bool:
     ]
     if config.get("sweep"):
         # The sweep replaces keyword discovery and README page checks.
-        actions["sweep"] = lambda: step_sweep(store, client, config)
+        actions["sweep"] = lambda: step_sweep(
+            store,
+            client,
+            config,
+            force_refresh=force_refresh,
+            refresh_before=force_refresh_before,
+        )
         lanes = ("sweep",) * 8 + ("metadata", "stars", "attribution")
         order = [lanes[turn % len(lanes)], "sweep", "stars", "metadata", "attribution"]
     return any(actions[lane]() for lane in dict.fromkeys(order))
@@ -1073,6 +1257,14 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "Start a full new scan; reuse recent page checks "
             "and independently refresh admitted repositories"
+        ),
+    )
+    parser.add_argument(
+        "--force-refresh",
+        action="store_true",
+        help=(
+            "Bypass freshness TTL caches and conditional HTTP validators "
+            "when rechecking repositories and pages"
         ),
     )
     parser.add_argument(
@@ -1100,7 +1292,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         store = Store(args.state)
-        store.start(config, refresh=args.refresh, export_only=args.export_only)
+        store.start(
+            config,
+            refresh=args.refresh or args.force_refresh,
+            export_only=args.export_only,
+        )
         initialized = True
         store.apply_exclusions(config)
         if args.retry_unresolved:
@@ -1115,16 +1311,28 @@ def main(argv: list[str] | None = None) -> int:
                 Budget(args.max_seconds - 10),
                 os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
             )
+            force_refresh_before = utc_iso() if args.force_refresh else None
             last_report = time.monotonic()
             while True:
                 client.budget.check()
                 # Commit each unit of work before moving on. A killed Actions
                 # runner never turns an unfinished page into a completed one.
-                progressed = step_collection(store, client, config)
+                progressed = step_collection(
+                    store,
+                    client,
+                    config,
+                    force_refresh=args.force_refresh,
+                    force_refresh_before=force_refresh_before,
+                )
                 if not progressed:
                     break
                 if time.monotonic() - last_report >= 30:
-                    print(json_text({"progress": store.counts()}), flush=True)
+                    print(
+                        json_text(
+                            {"progress": store.counts(), "httpStats": client.stats()}
+                        ),
+                        flush=True,
+                    )
                     last_report = time.monotonic()
     except BudgetExpiredError as error:
         print(str(error), file=sys.stderr)

@@ -94,7 +94,9 @@ class URLRegressionTests(unittest.TestCase):
         self.assertIsNone(client.page("https://alice1.github.io/game/", repository()))
         self.assertEqual(len(client.opener.calls), 1)
         with (
-            patch.object(client, "_request", side_effect=BudgetExpiredError("pause")),
+            patch.object(
+                client, "_request_with_status", side_effect=BudgetExpiredError("pause")
+            ),
             self.assertRaises(BudgetExpiredError),
         ):
             client.page("https://alice1.github.io/game/", repository())

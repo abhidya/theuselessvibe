@@ -18,6 +18,8 @@ from urllib.parse import quote
 from http_client import (
     BudgetExpiredError,
     CollectorError,
+    HttpClient,
+    PageResult,
     owned_pages_url,
     search_page_error,
 )
@@ -84,11 +86,21 @@ CREATE TABLE IF NOT EXISTS sweep_games(
     id TEXT PRIMARY KEY, node_id TEXT NOT NULL, payload TEXT NOT NULL,
     url TEXT NOT NULL, evidence TEXT NOT NULL, page_hash TEXT NOT NULL,
     commits INTEGER NOT NULL, stars INTEGER NOT NULL, forks INTEGER NOT NULL,
-    found_at TEXT NOT NULL, refreshed_at TEXT NOT NULL, listed_at TEXT
+    found_at TEXT NOT NULL, refreshed_at TEXT NOT NULL, listed_at TEXT,
+    etag TEXT, last_modified TEXT
 );
 CREATE TABLE IF NOT EXISTS sweep_restored(id TEXT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS sweep_refresh ON sweep_games(refreshed_at);
 """
+
+
+def ensure_schema(store) -> None:
+    """Create sweep tables and idempotently migrate validator columns."""
+    store.db.executescript(SCHEMA)
+    columns = {row[1] for row in store.db.execute("PRAGMA table_info(sweep_games)")}
+    for column in ("etag", "last_modified"):
+        if column not in columns:
+            store.db.execute(f"ALTER TABLE sweep_games ADD COLUMN {column} TEXT")
 
 
 def inspect(client, node_ids: list[str], fields: str) -> dict:
@@ -190,17 +202,43 @@ def course_copy(node: dict, rules: dict) -> bool:
     return str(template.get("login", "")).casefold() in rules["courseOwners"]
 
 
-def load_page(client, repo: dict) -> tuple[str, str] | None:
+def load_page(
+    client,
+    repo: dict,
+    *,
+    cached_url: str | None = None,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    force_refresh: bool = False,
+) -> PageResult | None:
     """The first of the homepage and default Pages addresses that loads."""
     owner, name = repo["owner"]["login"], repo["name"]
     path = (
         "" if name.casefold() == f"{owner}.github.io".casefold() else quote(name) + "/"
     )
     addresses = (repo.get("homepage"), f"https://{owner.lower()}.github.io/{path}")
+    use_fetch = hasattr(client, "fetch_page") and (
+        not isinstance(client, HttpClient)
+        or type(client)._page is HttpClient._page
+        or type(client).fetch_page is not HttpClient.fetch_page
+    )
     for url in dict.fromkeys(owned_pages_url(a or "", repo) for a in addresses):
-        page = client.page(url, repo) if url else None
-        if page:
-            return page
+        if not url:
+            continue
+        if use_fetch:
+            send_validators = not force_refresh and url == cached_url
+            result = client.fetch_page(
+                url,
+                repo,
+                etag=etag if send_validators else None,
+                last_modified=last_modified if send_validators else None,
+            )
+            if result is not None:
+                return result
+        else:
+            page = client.page(url, repo)
+            if page:
+                return PageResult(url=page[0], body=page[1], not_modified=False)
     return None
 
 
@@ -235,11 +273,12 @@ def publish(store, identifier: str, config: dict, *, checked_at: str | None = No
     store.db.execute(
         """INSERT INTO repositories(id,full_name,payload,updated_at,seen_scan,
             checked_scan,checked_at,outcome,site,admitted_at,stars_checked_at,
-            repository_checked_at,repository_checked_scan)
-        VALUES(?1,?2,?3,?4,?5,?5,?6,'reachable',?7,?6,?8,?8,?5)
+            repository_checked_at,repository_checked_scan,etag,last_modified)
+        VALUES(?1,?2,?3,?4,?5,?5,?6,'reachable',?7,?6,?8,?8,?5,?9,?10)
         ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,site=excluded.site,
             outcome='reachable',admitted_at=excluded.admitted_at,
-            stars_checked_at=excluded.stars_checked_at""",
+            stars_checked_at=excluded.stars_checked_at,
+            etag=excluded.etag,last_modified=excluded.last_modified""",
         (
             identifier,
             repo["full_name"],
@@ -249,6 +288,8 @@ def publish(store, identifier: str, config: dict, *, checked_at: str | None = No
             now,
             json_text(site),
             row["refreshed_at"],
+            row["etag"],
+            row["last_modified"],
         ),
     )
     store.db.execute("UPDATE sweep_games SET listed_at=? WHERE id=?", (now, identifier))
@@ -305,35 +346,79 @@ def step_restore(store, client, config: dict) -> bool:
     return True
 
 
-def step_refresh(store, client, config: dict) -> bool:
+def step_refresh(
+    store,
+    client,
+    config: dict,
+    *,
+    force_refresh: bool = False,
+    refresh_before: str | None = None,
+) -> bool:
     """Recount logged games by ID; list those that have reached the minimum."""
+    ensure_schema(store)
     rules = config["sweep"]
-    rows = store.db.execute(
-        "SELECT * FROM sweep_games WHERE refreshed_at<? ORDER BY refreshed_at LIMIT ?",
-        (utc_iso(time.time() - rules["refreshDays"] * 86400), BATCH),
-    ).fetchall()
+    if force_refresh:
+        cutoff = refresh_before or utc_iso()
+        rows = store.db.execute(
+            "SELECT * FROM sweep_games WHERE refreshed_at<? "
+            "ORDER BY refreshed_at, id LIMIT ?",
+            (cutoff, BATCH),
+        ).fetchall()
+    else:
+        cutoff = None
+        rows = store.db.execute(
+            "SELECT * FROM sweep_games WHERE refreshed_at<? "
+            "ORDER BY refreshed_at, id LIMIT ?",
+            (utc_iso(time.time() - rules["refreshDays"] * 86400), BATCH),
+        ).fetchall()
     if not rows:
         return False
     nodes = inspect(client, [row["node_id"] for row in rows], COUNTS)
-    ready = []
+    candidates = []
     for row in rows:
         node = nodes.get(row["node_id"])
         if node and not node["isPrivate"] and not row["listed_at"]:
-            repo = json.loads(row["payload"])
             if commit_count(node) < rules["minCommits"]:
                 continue
-            page = load_page(client, repo)
-            if page:
-                url, body = page
-                ready.append(
-                    (
-                        row["id"],
-                        url,
-                        hashlib.sha256(body.encode()).hexdigest(),
-                        utc_iso(),
-                    )
-                )
+            candidates.append((row, json.loads(row["payload"])))
+    pages: dict[str, PageResult] = {}
+    if candidates:
+
+        def fetch(entry):
+            row, repo = entry
+            return row["id"], load_page(
+                client,
+                repo,
+                cached_url=row["url"],
+                etag=row["etag"],
+                last_modified=row["last_modified"],
+                force_refresh=force_refresh,
+            )
+
+        with ThreadPoolExecutor(min(LOADERS, len(candidates))) as pool:
+            pages = {
+                row_id: page
+                for row_id, page in pool.map(fetch, candidates)
+                if page is not None
+            }
+    ready = []
+    for row, _ in candidates:
+        page = pages.get(row["id"])
+        if page is None:
+            continue
+        if page.not_modified and page.url == row["url"]:
+            page_hash = row["page_hash"]
+            etag = page.etag or row["etag"]
+            last_modified = page.last_modified or row["last_modified"]
+        elif page.body is not None:
+            page_hash = hashlib.sha256(page.body.encode()).hexdigest()
+            etag = page.etag
+            last_modified = page.last_modified
+        else:
+            continue
+        ready.append((row["id"], page.url, page_hash, utc_iso(), etag, last_modified))
     with store.db:
+        refreshed_at = max(utc_iso(), cutoff) if cutoff else utc_iso()
         for row in rows:
             node = nodes.get(row["node_id"])
             counts = (
@@ -347,17 +432,18 @@ def step_refresh(store, client, config: dict) -> bool:
                 # The listing reads stars from the payload.
                 (
                     *counts,
-                    utc_iso(),
+                    refreshed_at,
                     json_text(
                         json.loads(row["payload"]) | {"stargazers_count": counts[1]}
                     ),
                     row["id"],
                 ),
             )
-        for identifier, url, page_hash, checked_at in ready:
+        for identifier, url, page_hash, checked_at, etag, last_modified in ready:
             store.db.execute(
-                "UPDATE sweep_games SET url=?,page_hash=? WHERE id=?",
-                (url, page_hash, identifier),
+                "UPDATE sweep_games SET url=?,page_hash=?,etag=?,last_modified=? "
+                "WHERE id=?",
+                (url, page_hash, etag, last_modified, identifier),
             )
             publish(store, identifier, config, checked_at=checked_at)
     return True
@@ -422,15 +508,28 @@ def examine(client, rules: dict, items: list[dict]) -> list[tuple]:
 
 def log_game(store, node_id, repo, node, evidence, page) -> str:
     """Record fresh evidence, preserving the original discovery time on restore."""
-    url, body = page
+    if isinstance(page, PageResult):
+        url, body, etag, last_modified = (
+            page.url,
+            page.body or "",
+            page.etag,
+            page.last_modified,
+        )
+    else:
+        url, body = page
+        etag, last_modified = None, None
     now = utc_iso()
     store.db.execute(
-        """INSERT INTO sweep_games VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)
+        """INSERT INTO sweep_games(
+            id,node_id,payload,url,evidence,page_hash,commits,stars,forks,
+            found_at,refreshed_at,listed_at,etag,last_modified
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)
         ON CONFLICT(id) DO UPDATE SET
             node_id=excluded.node_id,payload=excluded.payload,url=excluded.url,
             evidence=excluded.evidence,page_hash=excluded.page_hash,
             commits=excluded.commits,stars=excluded.stars,forks=excluded.forks,
-            refreshed_at=excluded.refreshed_at""",
+            refreshed_at=excluded.refreshed_at,
+            etag=excluded.etag,last_modified=excluded.last_modified""",
         (
             str(repo["id"]),
             node_id,
@@ -443,6 +542,8 @@ def log_game(store, node_id, repo, node, evidence, page) -> str:
             node["forkCount"],
             now,
             now,
+            etag,
+            last_modified,
         ),
     )
     return str(repo["id"])
@@ -509,12 +610,25 @@ def step_search(store, client, config: dict, *, now: float | None = None) -> boo
     return True
 
 
-def step_sweep(store, client, config: dict) -> bool:
-    store.db.executescript(SCHEMA)
+def step_sweep(
+    store,
+    client,
+    config: dict,
+    *,
+    force_refresh: bool = False,
+    refresh_before: str | None = None,
+) -> bool:
+    ensure_schema(store)
     if getattr(client, "remaining", {}).get("graphql", 1000) < GRAPHQL_RESERVE:
         return False
     return (
         step_restore(store, client, config)
-        or step_refresh(store, client, config)
+        or step_refresh(
+            store,
+            client,
+            config,
+            force_refresh=force_refresh,
+            refresh_before=refresh_before,
+        )
         or step_search(store, client, config)
     )
